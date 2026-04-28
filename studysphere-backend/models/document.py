@@ -1,0 +1,26 @@
+from sqlalchemy import Column, Integer, String, ForeignKey, Index
+from sqlalchemy.orm import relationship
+from pgvector.sqlalchemy import Vector
+from db.database import Base
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=False)
+    content = Column(String, nullable=False) # The actual text chunk
+    
+    # We use 1536 dimensions as standard for OpenAI's text-embedding-3-small
+    embedding = Column(Vector(1536))
+
+    # Relationships
+    resource = relationship("Resource", backref="chunks")
+
+# Add HNSW Index for ultra-fast vector similarity queries (PERF-1)
+Index(
+    'idx_document_chunks_embedding', 
+    DocumentChunk.embedding, 
+    postgresql_using='hnsw',
+    postgresql_with={'m': 16, 'ef_construction': 64},
+    postgresql_ops={'embedding': 'vector_cosine_ops'}
+)

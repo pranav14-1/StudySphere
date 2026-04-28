@@ -1,0 +1,7 @@
+{
+    "python-envs.pythonProjects": [],
+    "python.defaultInterpreterPath": "${workspaceFolder}/studysphere-backend/venv/bin/python",
+    "python.analysis.extraPaths": [
+        "${workspaceFolder}/studysphere-backend"
+    ]
+}
