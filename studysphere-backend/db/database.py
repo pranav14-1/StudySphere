@@ -5,7 +5,7 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 # Get DB URL from environment variable, default to local test DB if not set
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", 
-    "postgresql://postgres:password@localhost:5432/studysphere"
+    "postgresql://postgres:password@localhost:5433/studysphere"
 )
 
 # Create SQLAlchemy engine

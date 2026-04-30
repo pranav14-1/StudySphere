@@ -16,3 +16,5 @@ jinja2
 pgvector
 langgraph
 langchain-openai
+email-validator
+bcrypt==3.2.2
