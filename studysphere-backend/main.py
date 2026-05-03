@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from api.endpoints import auth, workspace
+from api.endpoints import auth, workspace, chat
 from api.dependencies import get_current_user
 from models.user import User
 
@@ -22,6 +22,7 @@ app.add_middleware(
 # Include Routers
 app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 app.include_router(workspace.router, prefix="/workspaces", tags=["Workspaces"])
+app.include_router(chat.router, prefix="/workspaces", tags=["Agent Chatbot"])
 
 @app.get("/")
 def read_root():
