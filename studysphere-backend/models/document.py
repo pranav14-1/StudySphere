@@ -10,8 +10,8 @@ class DocumentChunk(Base):
     resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=False)
     content = Column(String, nullable=False) # The actual text chunk
     
-    # We use 1536 dimensions as standard for OpenAI's text-embedding-3-small
-    embedding = Column(Vector(1536))
+    # We use 768 dimensions as standard (compressed via Matryoshka representation)
+    embedding = Column(Vector(768))
 
     # Relationships
     resource = relationship("Resource", backref="chunks")
