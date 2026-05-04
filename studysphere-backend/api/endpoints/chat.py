@@ -2,8 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from api.dependencies import get_db, get_current_user
+from fastapi.concurrency import run_in_threadpool
 from models.user import User
 from models.workspace import Workspace, WorkspaceMember
+from models.chat_message import ChatMessage
 from services.agent_service import run_study_agent
 from api.websockets import manager
 
@@ -31,7 +33,18 @@ async def chat_with_agent(
     if not member:
         raise HTTPException(status_code=403, detail="You must be a member of this workspace to chat.")
 
-    # 2. Trigger the LangGraph Agentic Workflow
+    # 2. Save user message to memory
+    user_msg = ChatMessage(
+        workspace_id=workspace_id,
+        user_id=current_user.id,
+        sender_name=current_user.username,
+        role="user",
+        message=request.message
+    )
+    db.add(user_msg)
+    db.commit()
+
+    # 3. Trigger the LangGraph Agentic Workflow
     try:
         # Broadcast the user's question first
         await manager.broadcast_to_workspace(workspace_id, {
@@ -40,7 +53,19 @@ async def chat_with_agent(
             "sender": current_user.username
         })
         
-        ai_reply = run_study_agent(db, workspace_id, request.message)
+        # Run synchronous LangGraph inside a threadpool so it doesn't block the WebSocket event loop
+        ai_reply = await run_in_threadpool(run_study_agent, db, workspace_id, request.message)
+        
+        # Save AI reply to memory
+        ai_msg = ChatMessage(
+            workspace_id=workspace_id,
+            user_id=None,
+            sender_name="StudySphere AI",
+            role="ai",
+            message=ai_reply
+        )
+        db.add(ai_msg)
+        db.commit()
         
         # Broadcast the AI's reply
         await manager.broadcast_to_workspace(workspace_id, {

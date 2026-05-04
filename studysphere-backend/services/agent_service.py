@@ -5,6 +5,9 @@ from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 from google import genai
 from core.config import settings
 from services.rag_service import retrieve_context
+from sqlalchemy import select
+from models.semantic_cache import SemanticCache
+from models.chat_message import ChatMessage
 
 # Define the State for our Agentic Workflow
 class AgentState(TypedDict):
@@ -127,8 +130,56 @@ study_agent = workflow.compile()
 
 def run_study_agent(db, workspace_id: int, user_message: str) -> str:
     """Entry point for the API to trigger the autonomous workflow."""
+    api_key = settings.gemini_api_key
+    query_vector = None
+    
+    # 1. SEMANTIC CACHE CHECK
+    if api_key and api_key != "dummy_key":
+        client = genai.Client(api_key=api_key)
+        # Embed the exact user query
+        embed_response = client.models.embed_content(
+            model="gemini-embedding-2",
+            contents=user_message,
+            config={"task_type": "RETRIEVAL_QUERY", "output_dimensionality": 768}
+        )
+        query_vector = embed_response.embeddings[0].values
+        
+        # Search cache for >95% similarity (cosine distance < 0.05)
+        stmt = (
+            select(SemanticCache)
+            .where(SemanticCache.workspace_id == workspace_id)
+            .where(SemanticCache.query_embedding.cosine_distance(query_vector) < 0.05)
+            .order_by(SemanticCache.query_embedding.cosine_distance(query_vector))
+            .limit(1)
+        )
+        cached_result = db.scalar(stmt)
+        if cached_result:
+            print("Agent: SEMANTIC CACHE HIT! Bypassing LangGraph!")
+            return cached_result.ai_answer
+
+    # 2. CONVERSATIONAL MEMORY
+    history_stmt = (
+        select(ChatMessage)
+        .where(ChatMessage.workspace_id == workspace_id)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(20)
+    )
+    history_records = db.scalars(history_stmt).all()
+    history_records.reverse() # Oldest to newest
+    
+    messages = []
+    for msg in history_records:
+        if msg.role == "user":
+            messages.append(HumanMessage(content=msg.message))
+        elif msg.role == "ai":
+            messages.append(AIMessage(content=msg.message))
+            
+    # Fallback if history is empty (or current message wasn't saved yet)
+    if not messages or messages[-1].content != user_message:
+        messages.append(HumanMessage(content=user_message))
+
     initial_state = {
-        "messages": [HumanMessage(content=user_message)],
+        "messages": messages,
         "workspace_id": workspace_id,
         "db_session": db,
         "context": "",
@@ -136,9 +187,19 @@ def run_study_agent(db, workspace_id: int, user_message: str) -> str:
         "is_context_sufficient": "NO"
     }
     
-    # Run the graph
+    # 3. RUN LANGGRAPH
     final_state = study_agent.invoke(initial_state)
-    
-    # Extract the final AI response
     final_ai_message = final_state["messages"][-1].content
+    
+    # 4. SAVE TO SEMANTIC CACHE
+    if query_vector is not None:
+        new_cache = SemanticCache(
+            workspace_id=workspace_id,
+            query_text=user_message,
+            query_embedding=query_vector,
+            ai_answer=final_ai_message
+        )
+        db.add(new_cache)
+        db.commit()
+        
     return final_ai_message
