@@ -3,6 +3,11 @@ import shutil
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks
 from sqlalchemy.orm import Session
 from typing import List
+from datetime import timedelta
+from jose import jwt, JWTError
+
+from core.config import settings
+from core.security import create_access_token
 
 from db.database import get_db
 from models.user import User
@@ -12,6 +17,7 @@ from schemas.workspace import WorkspaceCreate, WorkspaceResponse
 from schemas.resource import ResourceResponse
 from api.dependencies import get_current_user
 from services.document_processor import process_and_embed_document, get_file_hash
+from api.websockets import manager
 
 router = APIRouter()
 
@@ -108,4 +114,75 @@ async def upload_document(
     # This prevents the user's browser from freezing while the ML models run!
     background_tasks.add_task(process_and_embed_document, db, new_resource.id, file_path)
     
+    # Broadcast to all active users
+    await manager.broadcast_to_workspace(workspace_id, {
+        "event": "new_document", 
+        "filename": new_resource.filename,
+        "uploader": current_user.username
+    })
+    
     return new_resource
+
+@router.post("/{workspace_id}/invite", response_model=dict)
+def generate_invite_link(
+    workspace_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Generates a secure invite hash for a workspace (REQ-1.2). Must be an ADMIN."""
+    member = db.query(WorkspaceMember).filter(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.user_id == current_user.id
+    ).first()
+    
+    if not member or member.role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Only workspace admins can generate invites.")
+        
+    # Create a long-lived JWT token specifically for invites
+    invite_hash = create_access_token(
+        data={"sub": str(workspace_id), "type": "invite"}, 
+        expires_delta=timedelta(days=7)
+    )
+    return {"invite_hash": invite_hash}
+
+@router.post("/join/{invite_hash}", response_model=dict)
+def join_workspace(
+    invite_hash: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Joins a workspace using a secure invite hash (REQ-1.2)."""
+    try:
+        payload = jwt.decode(invite_hash, settings.secret_key, algorithms=[settings.algorithm])
+        if payload.get("type") != "invite":
+            raise HTTPException(status_code=400, detail="Invalid invite token type")
+        workspace_id_str = payload.get("sub")
+        if not workspace_id_str:
+            raise HTTPException(status_code=400, detail="Invalid invite token payload")
+        workspace_id = int(workspace_id_str)
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired invite link")
+        
+    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not workspace:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+        
+    # Check if already a member
+    existing_member = db.query(WorkspaceMember).filter(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.user_id == current_user.id
+    ).first()
+    
+    if existing_member:
+        return {"message": "You are already a member of this workspace", "workspace_id": workspace_id}
+        
+    # Add to workspace
+    new_member = WorkspaceMember(
+        workspace_id=workspace_id,
+        user_id=current_user.id,
+        role="member"
+    )
+    db.add(new_member)
+    db.commit()
+    
+    return {"message": "Successfully joined workspace", "workspace_id": workspace_id}

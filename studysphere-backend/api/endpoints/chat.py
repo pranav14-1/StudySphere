@@ -3,8 +3,9 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from api.dependencies import get_db, get_current_user
 from models.user import User
-from models.workspace import Workspace
+from models.workspace import Workspace, WorkspaceMember
 from services.agent_service import run_study_agent
+from api.websockets import manager
 
 router = APIRouter()
 
@@ -15,22 +16,39 @@ class ChatResponse(BaseModel):
     reply: str
 
 @router.post("/{workspace_id}/chat", response_model=ChatResponse)
-def chat_with_agent(
+async def chat_with_agent(
     workspace_id: int,
     request: ChatRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # 1. Verify the workspace exists and the user has access to it
-    # We will simply check if the workspace exists for now, 
-    # but in a production setting you should check the workspace_members table.
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    if not workspace:
-        raise HTTPException(status_code=404, detail="Workspace not found")
-        
+    # 1. Verify the workspace exists and the user has access to it (RBAC)
+    member = db.query(WorkspaceMember).filter(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.user_id == current_user.id
+    ).first()
+    
+    if not member:
+        raise HTTPException(status_code=403, detail="You must be a member of this workspace to chat.")
+
     # 2. Trigger the LangGraph Agentic Workflow
     try:
+        # Broadcast the user's question first
+        await manager.broadcast_to_workspace(workspace_id, {
+            "event": "new_message", 
+            "message": request.message, 
+            "sender": current_user.username
+        })
+        
         ai_reply = run_study_agent(db, workspace_id, request.message)
+        
+        # Broadcast the AI's reply
+        await manager.broadcast_to_workspace(workspace_id, {
+            "event": "new_message", 
+            "message": ai_reply, 
+            "sender": "StudySphere AI"
+        })
+        
         return ChatResponse(reply=ai_reply)
     except Exception as e:
         print(f"Agent Error: {e}")

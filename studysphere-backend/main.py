@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from api.endpoints import auth, workspace, chat
 from api.dependencies import get_current_user
@@ -23,6 +23,18 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 app.include_router(workspace.router, prefix="/workspaces", tags=["Workspaces"])
 app.include_router(chat.router, prefix="/workspaces", tags=["Agent Chatbot"])
+
+from api.websockets import manager
+
+@app.websocket("/ws/{workspace_id}")
+async def websocket_endpoint(websocket: WebSocket, workspace_id: int):
+    await manager.connect(websocket, workspace_id)
+    try:
+        while True:
+            # Keep connection alive and listen for client disconnects
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, workspace_id)
 
 @app.get("/")
 def read_root():

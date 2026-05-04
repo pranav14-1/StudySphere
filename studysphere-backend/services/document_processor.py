@@ -34,14 +34,14 @@ def process_and_embed_document(db: Session, resource_id: int, file_path: str):
             print(f"Warning: No text extracted from resource {resource_id}")
             return
 
-        # 2. Simple Chunking (Roughly 1000 characters per chunk, 200 char overlap)
-        chunk_size = 1000
-        overlap = 200
-        chunks = []
-        for i in range(0, len(text), chunk_size - overlap):
-            chunk = text[i:i + chunk_size].strip()
-            if chunk:
-                chunks.append(chunk)
+        # 2. Advanced Chunking (REQ-3.1): ~500 tokens (approx 2000 chars) with 10% overlap
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=2000, 
+            chunk_overlap=200,
+            separators=["\n\n", "\n", " ", ""]
+        )
+        chunks = text_splitter.split_text(text)
 
         # 3. Get Embeddings via API
         # Ensure GEMINI_API_KEY is in your .env file

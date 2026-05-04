@@ -12,6 +12,8 @@ class AgentState(TypedDict):
     workspace_id: int
     db_session: any
     context: str
+    retry_count: int
+    is_context_sufficient: str
 
 # Node 1: Retrieve context from PostgreSQL
 def retrieve_node(state: AgentState):
@@ -19,12 +21,57 @@ def retrieve_node(state: AgentState):
     workspace_id = state["workspace_id"]
     db = state["db_session"]
     
-    print(f"Agent: Retrieving context for workspace {workspace_id}...")
+    print(f"Agent: Retrieving context for workspace {workspace_id} (Attempt {state.get('retry_count', 0) + 1})...")
     context_text = retrieve_context(db, workspace_id, user_query)
     
     return {"context": context_text}
 
-# Node 2: Generate answer using Gemini 2.0
+# Node 2: Evaluate context using Gemini
+def evaluate_node(state: AgentState):
+    api_key = settings.gemini_api_key
+    if not api_key or api_key == "dummy_key":
+        return {"is_context_sufficient": "YES"}
+
+    client = genai.Client(api_key=api_key)
+    context = state.get("context", "")
+    user_query = state["messages"][0].content # Evaluate against the original question
+    
+    print("Agent: Evaluating if retrieved context contains the answer...")
+    prompt = f"Does the following context contain enough information to answer the user's query: '{user_query}'?\nContext: {context}\nRespond STRICTLY with 'YES' or 'NO'."
+    
+    response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+    answer = response.text.strip().upper()
+    print(f"Agent Evaluation: {answer}")
+    
+    # Clean up yes/no in case the model adds punctuation
+    if "YES" in answer:
+        answer = "YES"
+    else:
+        answer = "NO"
+        
+    return {"is_context_sufficient": answer, "retry_count": state.get("retry_count", 0) + 1}
+
+# Node 3: Refine the search query
+def refine_node(state: AgentState):
+    print("Agent: Context was insufficient. Refining the search query...")
+    api_key = settings.gemini_api_key
+    
+    user_query = state["messages"][0].content
+    
+    if not api_key or api_key == "dummy_key":
+        refined_query = user_query + " additional details"
+    else:
+        client = genai.Client(api_key=api_key)
+        prompt = f"The user asked: '{user_query}'. Our initial document search failed to find the answer. Please rewrite this query into a highly optimized semantic search string using different keywords or synonyms to try and find the answer in a textbook or PDF.\nReturn ONLY the new search string."
+        response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+        refined_query = response.text.strip()
+        
+    print(f"Agent Refined Query: {refined_query}")
+    
+    # Append the new query to messages so retrieve_node uses it next time
+    return {"messages": [HumanMessage(content=refined_query)]}
+
+# Node 4: Generate final answer
 def generate_node(state: AgentState):
     api_key = settings.gemini_api_key
     if not api_key or api_key == "dummy_key":
@@ -32,7 +79,7 @@ def generate_node(state: AgentState):
 
     client = genai.Client(api_key=api_key)
     context = state.get("context", "")
-    user_query = state["messages"][-1].content
+    user_query = state["messages"][0].content # Always answer the original question
     
     system_instruction = (
         "You are 'StudySphere AI', an incredibly smart, helpful, and encouraging university study tutor. "
@@ -41,18 +88,10 @@ def generate_node(state: AgentState):
         f"\n\n--- PDF Context ---\n{context}"
     )
 
-    print("Agent: Generating response using Gemini...")
+    print("Agent: Generating final response using Gemini...")
     
-    # DEBUG: Find out exactly which models are supported
-    try:
-        models = [m.name for m in client.models.list()]
-        print(f"\nDEBUG: Your API key supports these models: {models}\n")
-    except Exception as e:
-        print(f"\nDEBUG ERROR: {e}\n")
-
-    # In newer versions of the SDK, config can be passed as a dict
     response = client.models.generate_content(
-        model='gemini-2.5-flash', # We use 2.5 Flash as it is explicitly supported by your new API key
+        model='gemini-2.5-flash',
         contents=user_query,
         config={
             "system_instruction": system_instruction,
@@ -62,14 +101,25 @@ def generate_node(state: AgentState):
     
     return {"messages": [AIMessage(content=response.text)]}
 
+# Routing function for conditional edges
+def check_evaluation(state: AgentState):
+    # If the context is good, OR we've already retried twice (prevent infinite loops), go to generate
+    if state.get("is_context_sufficient") == "YES" or state.get("retry_count", 0) >= 2:
+        return "generate"
+    return "refine"
+
 # Build and Compile the LangGraph
 workflow = StateGraph(AgentState)
 
 workflow.add_node("retrieve", retrieve_node)
+workflow.add_node("evaluate", evaluate_node)
+workflow.add_node("refine", refine_node)
 workflow.add_node("generate", generate_node)
 
 workflow.set_entry_point("retrieve")
-workflow.add_edge("retrieve", "generate")
+workflow.add_edge("retrieve", "evaluate")
+workflow.add_conditional_edges("evaluate", check_evaluation)
+workflow.add_edge("refine", "retrieve")
 workflow.add_edge("generate", END)
 
 # Compile the agent into a runnable app
@@ -81,7 +131,9 @@ def run_study_agent(db, workspace_id: int, user_message: str) -> str:
         "messages": [HumanMessage(content=user_message)],
         "workspace_id": workspace_id,
         "db_session": db,
-        "context": ""
+        "context": "",
+        "retry_count": 0,
+        "is_context_sufficient": "NO"
     }
     
     # Run the graph
