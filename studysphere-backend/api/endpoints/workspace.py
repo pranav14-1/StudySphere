@@ -1,6 +1,6 @@
 import os
 import shutil
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Request
 from sqlalchemy.orm import Session
 from typing import List
 from datetime import timedelta
@@ -8,6 +8,7 @@ from jose import jwt, JWTError
 
 from core.config import settings
 from core.security import create_access_token
+from core.rate_limit import limiter
 
 from db.database import get_db
 from models.user import User
@@ -61,8 +62,10 @@ def get_workspaces(
     return workspaces
 
 @router.post("/{workspace_id}/upload", response_model=ResourceResponse, status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit("5/minute")
 async def upload_document(
     workspace_id: int,
+    request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -124,8 +127,10 @@ async def upload_document(
     return new_resource
 
 @router.post("/{workspace_id}/invite", response_model=dict)
+@limiter.limit("5/minute")
 def generate_invite_link(
     workspace_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):

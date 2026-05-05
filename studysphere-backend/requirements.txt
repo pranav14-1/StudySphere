@@ -21,3 +21,4 @@ bcrypt==3.2.2
 pdfplumber
 google-genai
 langchain-text-splitters
+slowapi

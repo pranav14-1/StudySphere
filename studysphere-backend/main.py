@@ -3,12 +3,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.endpoints import auth, workspace, chat
 from api.dependencies import get_current_user
 from models.user import User
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from core.rate_limit import limiter
 
 app = FastAPI(
     title="StudySphere API",
     description="Agentic Collaborative Study Platform",
     version="1.0.0"
 )
+
+# Initialize Rate Limiter
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Set up CORS for frontend integration
 app.add_middleware(
@@ -18,6 +26,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Add Rate Limiting Middleware
+app.add_middleware(SlowAPIMiddleware)
 
 # Include Routers
 app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
