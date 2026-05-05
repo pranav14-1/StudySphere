@@ -50,32 +50,42 @@ def extract_and_embed_pdf(file_path: str, api_key: str) -> list:
         for item in extracted_data:
             item["embedding"] = [0.0] * 768
     else:
+        import time
         client = genai.Client(api_key=api_key)
+        
         for item in extracted_data:
             response = client.models.embed_content(
                 model="gemini-embedding-2",
                 contents=item["content"],
                 config={"task_type": "RETRIEVAL_DOCUMENT", "output_dimensionality": 768}
             )
+            # Response embeddings is a list with 1 item
             item["embedding"] = response.embeddings[0].values
+            
+            # Google Gemini free tier has a strict 15 RPM limit for embeddings
+            # We sleep for 4 seconds between chunks to avoid hitting the 429 error!
+            # Since this runs in a threadpool and the DB connection is released, this won't block the server.
+            time.sleep(4.1)
             
     return extracted_data
 
-async def process_and_embed_document(db: Session, resource_id: int, file_path: str):
+async def process_and_embed_document(resource_id: int, file_path: str):
     """
     Background Task:
     1. Reads the PDF from the local file path (page by page).
     2. Calls the Embedding API.
     3. Saves Vector Chunks with Page Numbers to PostgreSQL.
     """
-    # 1. Setup and broadcast INDEXING state
-    resource = db.query(Resource).filter(Resource.id == resource_id).first()
-    if not resource:
-        return
-        
-    workspace_id = resource.workspace_id
-    
+    from db.database import SessionLocal
+    db = SessionLocal()
     try:
+        # 1. Setup and broadcast INDEXING state
+        resource = db.query(Resource).filter(Resource.id == resource_id).first()
+        if not resource:
+            return
+        
+        workspace_id = resource.workspace_id
+        
         resource.status = "INDEXING"
         db.commit()
         
@@ -86,9 +96,17 @@ async def process_and_embed_document(db: Session, resource_id: int, file_path: s
             "status": "INDEXING"
         })
         
+        filename = resource.filename
+        
+        # Release DB connection while waiting for Gemini API to prevent pool exhaustion!
+        db.close()
+        
         # 2. Run heavy processing in threadpool to prevent event loop blocking
         api_key = settings.gemini_api_key
         extracted_data = await run_in_threadpool(extract_and_embed_pdf, file_path, api_key)
+        
+        # Re-acquire DB connection
+        db = SessionLocal()
         
         # 3. Save to Database
         db_chunks = []
@@ -102,6 +120,9 @@ async def process_and_embed_document(db: Session, resource_id: int, file_path: s
             db_chunks.append(db_chunk)
             
         db.add_all(db_chunks)
+        
+        # Refetch resource since we opened a new session
+        resource = db.query(Resource).filter(Resource.id == resource_id).first()
         resource.status = "READY"
         db.commit()
         
@@ -109,14 +130,20 @@ async def process_and_embed_document(db: Session, resource_id: int, file_path: s
         await manager.broadcast_to_workspace(workspace_id, {
             "event": "document_status",
             "resource_id": resource_id,
-            "filename": resource.filename,
+            "filename": filename,
             "status": "READY"
         })
         print(f"Successfully embedded and saved {len(db_chunks)} chunks for Resource {resource_id}.")
         
+        
     except Exception as e:
         print(f"Error processing document {resource_id}: {str(e)}")
-        db.rollback()
+        # Re-acquire DB connection if it was closed
+        try:
+            db.close()
+        except:
+            pass
+        db = SessionLocal()
         
         resource = db.query(Resource).filter(Resource.id == resource_id).first()
         if resource:
@@ -129,3 +156,5 @@ async def process_and_embed_document(db: Session, resource_id: int, file_path: s
                 "filename": resource.filename,
                 "status": "FAILED"
             })
+    finally:
+        db.close()

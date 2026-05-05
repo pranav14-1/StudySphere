@@ -9,6 +9,9 @@ class WorkspaceBase(BaseModel):
 class WorkspaceCreate(WorkspaceBase):
     pass
 
+class WorkspaceUpdate(BaseModel):
+    title: str
+
 class WorkspaceResponse(WorkspaceBase):
     id: int
     created_at: datetime

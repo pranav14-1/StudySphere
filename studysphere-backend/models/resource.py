@@ -9,7 +9,7 @@ class Resource(Base):
     id = Column(Integer, primary_key=True, index=True)
     filename = Column(String, nullable=False)
     file_path = Column(String, nullable=False)
-    file_hash = Column(String, unique=True, index=True, nullable=True) # MD5 or SHA256 hash
+    file_hash = Column(String, unique=False, index=True, nullable=True) # MD5 or SHA256 hash
     content_type = Column(String, nullable=True)
     tags = Column(String, nullable=True) # Stored as comma-separated for simplicity initially
     status = Column(String, default="PENDING", nullable=False) # PENDING, INDEXING, READY, FAILED

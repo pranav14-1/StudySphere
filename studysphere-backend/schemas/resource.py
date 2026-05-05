@@ -10,6 +10,7 @@ class ResourceBase(BaseModel):
 class ResourceResponse(ResourceBase):
     id: int
     workspace_id: int
+    status: str
     uploaded_at: datetime
     
     class Config:

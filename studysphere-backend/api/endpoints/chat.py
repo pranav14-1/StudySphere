@@ -57,7 +57,7 @@ async def chat_with_agent(
         })
         
         # Run synchronous LangGraph inside a threadpool so it doesn't block the WebSocket event loop
-        ai_reply = await run_in_threadpool(run_study_agent, db, workspace_id, chat_request.message)
+        ai_reply = await run_in_threadpool(run_study_agent, workspace_id, chat_request.message)
         
         # Save AI reply to memory
         ai_msg = ChatMessage(
@@ -80,4 +80,41 @@ async def chat_with_agent(
         return ChatResponse(reply=ai_reply)
     except Exception as e:
         print(f"Agent Error: {e}")
-        raise HTTPException(status_code=500, detail="The AI Agent encountered an error while processing your request.")
+        error_msg = str(e)
+        if "429" in error_msg or "exhausted" in error_msg.lower():
+            detail = "Gemini Rate Limit Exceeded: You are sending too many requests too quickly (Free Tier Limit). Please wait a few seconds before trying again."
+        else:
+            detail = f"The AI Agent encountered an error while processing your request: {error_msg}"
+        raise HTTPException(status_code=500, detail=detail)
+
+@router.get("/{workspace_id}/chat/history")
+def get_chat_history(
+    workspace_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Returns the last 50 chat messages for a workspace."""
+    member = db.query(WorkspaceMember).filter(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.user_id == current_user.id
+    ).first()
+    
+    if not member:
+        raise HTTPException(status_code=403, detail="You must be a member of this workspace to view chat history.")
+        
+    messages = db.query(ChatMessage).filter(
+        ChatMessage.workspace_id == workspace_id
+    ).order_by(ChatMessage.created_at.desc()).limit(50).all()
+    
+    messages.reverse()
+    
+    # Format for frontend
+    return [
+        {
+            "message": msg.message,
+            "sender_name": msg.sender_name,
+            "role": msg.role,
+            "created_at": msg.created_at
+        }
+        for msg in messages
+    ]

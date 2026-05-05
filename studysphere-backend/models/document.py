@@ -15,7 +15,8 @@ class DocumentChunk(Base):
     embedding = Column(Vector(768))
 
     # Relationships
-    resource = relationship("Resource", backref="chunks")
+    from sqlalchemy.orm import backref
+    resource = relationship("Resource", backref=backref("chunks", cascade="all, delete-orphan"))
 
 # Add HNSW Index for ultra-fast vector similarity queries (PERF-1)
 Index(
