@@ -8,6 +8,7 @@ class DocumentChunk(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=False)
+    page_number = Column(Integer, nullable=True)
     content = Column(String, nullable=False) # The actual text chunk
     
     # We use 768 dimensions as standard (compressed via Matryoshka representation)

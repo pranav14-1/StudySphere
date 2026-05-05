@@ -43,5 +43,13 @@ def retrieve_context(db: Session, workspace_id: int, query: str, top_k: int = 4)
     if not results:
         return "No relevant documents found in this workspace."
         
-    context_chunks = [f"--- Excerpt {i+1} ---\n{chunk.content}" for i, chunk in enumerate(results)]
+    context_chunks = []
+    for chunk in results:
+        page_str = f"Page {chunk.page_number}" if chunk.page_number else "Unknown Page"
+        filename = chunk.resource.filename if chunk.resource else "Unknown File"
+        
+        context_chunks.append(
+            f"[Source: {filename}, {page_str}]\n{chunk.content}"
+        )
+        
     return "\n\n".join(context_chunks)
