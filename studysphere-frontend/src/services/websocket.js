@@ -2,27 +2,51 @@ class WebSocketService {
   constructor() {
     this.ws = null;
     this.listeners = new Map();
+    this.reconnectAttempts = 0;
+    this.maxReconnectAttempts = 5;
+    this.reconnectInterval = 3000; // 3 seconds
+    this.workspaceId = null;
+    this.token = null;
   }
 
   connect(workspaceId, token) {
+    this.workspaceId = workspaceId;
+    this.token = token;
+
     if (this.ws) {
+      this.ws.onclose = null; // Remove previous close handler to avoid loop
       this.ws.close();
     }
     
     this.ws = new WebSocket(`ws://localhost:8001/ws/${workspaceId}`);
 
+    this.ws.onopen = () => {
+      console.log(`WebSocket Connected to workspace ${workspaceId}`);
+      this.reconnectAttempts = 0;
+    };
+
     this.ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      console.log("WebSocket Event Received:", data.event);
-      
-      // Dispatch event to registered listeners
-      if (this.listeners.has(data.event)) {
-        this.listeners.get(data.event).forEach(callback => callback(data));
+      try {
+        const data = JSON.parse(event.data);
+        console.log("WebSocket Event Received:", data.event, data);
+        
+        if (this.listeners.has(data.event)) {
+          this.listeners.get(data.event).forEach(callback => callback(data));
+        }
+      } catch (err) {
+        console.error("Failed to parse WebSocket message", err);
       }
     };
 
     this.ws.onclose = () => {
       console.log("WebSocket Disconnected");
+      if (this.reconnectAttempts < this.maxReconnectAttempts) {
+        this.reconnectAttempts++;
+        console.log(`Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
+        setTimeout(() => {
+          if (this.workspaceId) this.connect(this.workspaceId, this.token);
+        }, this.reconnectInterval);
+      }
     };
     
     this.ws.onerror = (error) => {
@@ -30,7 +54,6 @@ class WebSocketService {
     };
   }
 
-  // Subscribe a component to a specific event
   on(event, callback) {
     if (!this.listeners.has(event)) {
       this.listeners.set(event, []);
@@ -38,7 +61,6 @@ class WebSocketService {
     this.listeners.get(event).push(callback);
   }
 
-  // Unsubscribe a component to prevent memory leaks
   off(event, callback) {
     if (this.listeners.has(event)) {
       this.listeners.set(
@@ -49,11 +71,12 @@ class WebSocketService {
   }
 
   disconnect() {
+    this.workspaceId = null;
+    this.reconnectAttempts = this.maxReconnectAttempts; // Stop reconnecting
     if (this.ws) {
       this.ws.close();
       this.ws = null;
     }
-    this.listeners.clear();
   }
 }
 

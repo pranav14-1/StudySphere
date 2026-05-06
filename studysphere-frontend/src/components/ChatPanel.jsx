@@ -12,6 +12,8 @@ const ChatPanel = ({ workspaceId, username }) => {
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [thinkingStep, setThinkingStep] = useState('Analyzing...');
+  const [isConnected, setIsConnected] = useState(false);
   const messagesEndRef = useRef(null);
 
   const scrollToBottom = () => {
@@ -51,11 +53,31 @@ const ChatPanel = ({ workspaceId, username }) => {
       // Only turn off the typing indicator if the AI responds (or a system error)
       if (data.sender === 'StudySphere AI' || data.sender === 'System') {
         setIsTyping(false);
+        setThinkingStep('Analyzing...');
       }
     };
 
+    const handleAgentThinking = (data) => {
+      setIsTyping(true);
+      setThinkingStep(data.step);
+    };
+
+    const updateStatus = () => {
+      setIsConnected(wsService.ws?.readyState === WebSocket.OPEN);
+    };
+
     wsService.on('new_message', handleNewMessage);
-    return () => wsService.off('new_message', handleNewMessage);
+    wsService.on('agent_thinking', handleAgentThinking);
+    
+    // Check status periodically
+    const interval = setInterval(updateStatus, 2000);
+    updateStatus();
+
+    return () => {
+      wsService.off('new_message', handleNewMessage);
+      wsService.off('agent_thinking', handleAgentThinking);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleSend = async (e) => {
@@ -65,6 +87,7 @@ const ChatPanel = ({ workspaceId, username }) => {
     const messageText = inputValue;
     setInputValue('');
     setIsTyping(true);
+    setThinkingStep('Consulting agent...');
     
     // Optimistic UI update
     setMessages(prev => [...prev, { text: messageText, sender: username, isAI: false }]);
@@ -72,9 +95,12 @@ const ChatPanel = ({ workspaceId, username }) => {
     try {
       // Call the FastAPI LangGraph Endpoint
       await workspaces.chat(workspaceId, messageText);
+      // Ensure typing is off even if WS was missed (backup)
+      setIsTyping(false);
     } catch (err) {
       console.error("Chat error", err);
       setIsTyping(false);
+      setThinkingStep('Analyzing...');
       setMessages(prev => [...prev, { 
         text: "Error: Could not connect to AI Agent. " + (err.response?.data?.detail || "Rate limit exceeded or server down."), 
         sender: "System", 
@@ -97,6 +123,39 @@ const ChatPanel = ({ workspaceId, username }) => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
+      
+      {/* Header with Connection Status */}
+      <div style={{ 
+        padding: '1rem 1.5rem', 
+        borderBottom: '1px solid rgba(255,255,255,0.05)', 
+        display: 'flex', 
+        alignItems: 'center', 
+        justifyContent: 'space-between',
+        backgroundColor: 'rgba(255,255,255,0.02)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ 
+            width: '32px', height: '32px', borderRadius: '8px', 
+            background: 'var(--gradient-primary)', display: 'flex', 
+            alignItems: 'center', justifyContent: 'center', color: 'white' 
+          }}>
+            <Bot size={18} />
+          </div>
+          <div>
+            <div style={{ fontSize: '0.9rem', fontWeight: '600' }}>StudySphere AI</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <div style={{ 
+                width: '6px', height: '6px', borderRadius: '50%', 
+                background: isConnected ? '#10b981' : '#ef4444',
+                boxShadow: isConnected ? '0 0 6px #10b981' : 'none'
+              }} />
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                {isConnected ? 'Agent Online' : 'Connecting...'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
       
       {/* Message History */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem', paddingBottom: '100px', display: 'flex', flexDirection: 'column' }}>
@@ -231,7 +290,7 @@ const ChatPanel = ({ workspaceId, username }) => {
               </div>
               <div style={{ padding: '0.2rem 0', color: 'var(--text-secondary)' }}>
                 <Loader size={16} className="spin" style={{ display: 'inline-block', marginRight: '0.5rem', verticalAlign: 'middle' }} />
-                <span style={{ fontSize: '0.95rem' }}>Analyzing...</span>
+                <span style={{ fontSize: '0.95rem' }}>{thinkingStep}</span>
               </div>
             </div>
           )}

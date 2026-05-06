@@ -56,8 +56,8 @@ async def chat_with_agent(
             "sender": current_user.username
         })
         
-        # Run synchronous LangGraph inside a threadpool so it doesn't block the WebSocket event loop
-        ai_reply = await run_in_threadpool(run_study_agent, workspace_id, chat_request.message)
+        # Run the LangGraph Agentic Workflow
+        ai_reply = await run_study_agent(workspace_id, chat_request.message)
         
         # Save AI reply to memory
         ai_msg = ChatMessage(

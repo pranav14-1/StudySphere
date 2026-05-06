@@ -17,16 +17,15 @@ const FileUploadPanel = ({ workspaceId }) => {
 
   // Listen for WebSocket status updates from the backend
   useEffect(() => {
-    const handleStatusUpdate = (data) => {
+        const handleStatusUpdate = (data) => {
       setDocuments(prevDocs => {
         const existing = prevDocs.findIndex(d => d.filename === data.filename);
         if (existing >= 0) {
           const newDocs = [...prevDocs];
-          newDocs[existing] = { ...newDocs[existing], status: data.status };
+          newDocs[existing] = { ...newDocs[existing], status: data.status, step: data.step };
           return newDocs;
         } else {
-          // If we missed the upload event somehow, add it
-          return [{ filename: data.filename, status: data.status }, ...prevDocs];
+          return [{ filename: data.filename, status: data.status, step: data.step }, ...prevDocs];
         }
       });
     };
@@ -70,7 +69,7 @@ const FileUploadPanel = ({ workspaceId }) => {
 
     for (const file of pdfFiles) {
       // Optimistically add to UI with PENDING status
-      setDocuments(prev => [{ filename: file.name, status: 'UPLOADING' }, ...prev]);
+      setDocuments(prev => [{ filename: file.name, status: 'UPLOADING', step: 'Uploading to server...' }, ...prev]);
       
       try {
         await workspaces.upload(workspaceId, file);
@@ -83,6 +82,7 @@ const FileUploadPanel = ({ workspaceId }) => {
           if (idx >= 0) {
             newDocs[idx].status = 'FAILED';
             newDocs[idx].error = err.response?.data?.detail || "Upload failed";
+            newDocs[idx].step = 'Upload failed';
           }
           return newDocs;
         });
@@ -95,6 +95,7 @@ const FileUploadPanel = ({ workspaceId }) => {
       case 'READY': return <CheckCircle size={16} color="var(--success-color)" />;
       case 'FAILED': return <AlertCircle size={16} color="var(--danger-color)" />;
       case 'INDEXING':
+      case 'EXTRACTING':
       case 'UPLOADING': 
         return <Loader size={16} color="var(--warning-color)" className="spin" />;
       default: return <FileText size={16} color="var(--text-secondary)" />;
@@ -146,21 +147,29 @@ const FileUploadPanel = ({ workspaceId }) => {
             {documents.map((doc, idx) => (
               <div key={idx} style={{ 
                 display: 'flex', 
-                alignItems: 'center', 
-                justifyContent: 'space-between',
-                padding: '0.5rem',
+                flexDirection: 'column',
+                padding: '0.6rem',
                 backgroundColor: 'rgba(255,255,255,0.05)',
-                borderRadius: 'var(--radius-sm)'
+                borderRadius: 'var(--radius-sm)',
+                gap: '0.3rem'
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflow: 'hidden' }}>
-                  <FileText size={14} color="var(--primary-brand)" style={{ flexShrink: 0 }} />
-                  <span style={{ fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: '#ececec' }}>
-                    {doc.filename}
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflow: 'hidden' }}>
+                    <FileText size={14} color="var(--primary-brand)" style={{ flexShrink: 0 }} />
+                    <span style={{ fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: '#ececec', fontWeight: '500' }}>
+                      {doc.filename}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                    {getStatusIcon(doc.status)}
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-                  {getStatusIcon(doc.status)}
-                </div>
+                
+                {doc.status !== 'READY' && doc.step && (
+                  <div style={{ fontSize: '0.7rem', color: '#a3a3a3', paddingLeft: '1.25rem' }}>
+                    {doc.step}
+                  </div>
+                )}
               </div>
             ))}
           </div>

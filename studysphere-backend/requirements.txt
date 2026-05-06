@@ -22,3 +22,6 @@ pdfplumber
 google-genai
 langchain-text-splitters
 slowapi
+groq
+langchain-groq
+duckduckgo-search

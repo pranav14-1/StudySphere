@@ -86,14 +86,15 @@ async def process_and_embed_document(resource_id: int, file_path: str):
         
         workspace_id = resource.workspace_id
         
-        resource.status = "INDEXING"
+        resource.status = "EXTRACTING"
         db.commit()
         
         await manager.broadcast_to_workspace(workspace_id, {
             "event": "document_status",
             "resource_id": resource_id,
             "filename": resource.filename,
-            "status": "INDEXING"
+            "status": "INDEXING",
+            "step": "Extracting text from PDF..."
         })
         
         filename = resource.filename
@@ -103,10 +104,28 @@ async def process_and_embed_document(resource_id: int, file_path: str):
         
         # 2. Run heavy processing in threadpool to prevent event loop blocking
         api_key = settings.gemini_api_key
+        # We'll split this into steps later if we want even more granularity, 
+        # but for now we'll just update the status before calling the heavy func
+        await manager.broadcast_to_workspace(workspace_id, {
+            "event": "document_status",
+            "resource_id": resource_id,
+            "filename": filename,
+            "status": "INDEXING",
+            "step": "Generating AI embeddings (this may take a minute)..."
+        })
+        
         extracted_data = await run_in_threadpool(extract_and_embed_pdf, file_path, api_key)
         
         # Re-acquire DB connection
         db = SessionLocal()
+        
+        await manager.broadcast_to_workspace(workspace_id, {
+            "event": "document_status",
+            "resource_id": resource_id,
+            "filename": filename,
+            "status": "INDEXING",
+            "step": "Saving vector data to database..."
+        })
         
         # 3. Save to Database
         db_chunks = []
@@ -131,7 +150,8 @@ async def process_and_embed_document(resource_id: int, file_path: str):
             "event": "document_status",
             "resource_id": resource_id,
             "filename": filename,
-            "status": "READY"
+            "status": "READY",
+            "step": "Ready for study!"
         })
         print(f"Successfully embedded and saved {len(db_chunks)} chunks for Resource {resource_id}.")
         
