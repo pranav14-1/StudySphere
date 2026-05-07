@@ -46,89 +46,131 @@ const Login = () => {
     <div className="app-container" style={{ 
       justifyContent: 'center', 
       alignItems: 'center', 
-      backgroundColor: '#212121', // ChatGPT Dark
-      color: '#ececec'
+      background: 'radial-gradient(circle at top, #111 0%, #000 100%)', // Deep Black
+      color: '#ececec',
+      minHeight: '100vh',
+      padding: '2rem'
     }}>
-      <div style={{ width: '100%', maxWidth: '320px', textAlign: 'center' }}>
+      <div style={{ 
+        width: '100%', 
+        maxWidth: '420px', 
+        textAlign: 'center',
+        padding: '3.5rem 2.5rem',
+        background: 'rgba(255, 255, 255, 0.02)',
+        backdropFilter: 'blur(24px)',
+        borderRadius: '2.5rem',
+        border: '1px solid rgba(255, 255, 255, 0.05)',
+        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)'
+      }}>
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '2rem' }}>
           <div style={{ 
-            backgroundColor: 'white', 
-            width: '48px', height: '48px', 
-            borderRadius: '50%', 
+            background: 'linear-gradient(to right, #6366f1, #a855f7)',
+            width: '72px', height: '72px', 
+            borderRadius: '1.5rem', 
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            boxShadow: '0 0 20px rgba(255,255,255,0.1)'
+            boxShadow: '0 8px 32px rgba(99, 102, 241, 0.3)',
+            transform: 'rotate(-4deg)'
           }}>
-            <BookOpen color="black" size={24} />
+            <BookOpen color="white" size={36} />
           </div>
         </div>
         
-        <h1 style={{ fontSize: '1.75rem', fontWeight: '700', marginBottom: '1.5rem', letterSpacing: '-0.02em' }}>Welcome back</h1>
+        <h1 style={{ 
+          fontSize: '2.25rem', 
+          fontWeight: '800', 
+          marginBottom: '0.75rem', 
+          letterSpacing: '-0.03em',
+          color: 'white'
+        }}>StudySphere</h1>
+        <p style={{ color: '#666', marginBottom: '3rem', fontSize: '1rem', fontWeight: '500' }}>Your Agentic Teaching Assistant</p>
         
         {error && (
-          <div style={{ color: 'var(--danger-color)', marginBottom: '1rem', fontSize: '0.85rem' }}>
+          <div style={{ 
+            color: '#ef4444', 
+            marginBottom: '1.5rem', 
+            fontSize: '0.85rem',
+            padding: '1rem',
+            background: 'rgba(239, 68, 68, 0.05)',
+            borderRadius: '1rem',
+            border: '1px solid rgba(239, 68, 68, 0.1)'
+          }}>
             {error}
           </div>
         )}
 
-        <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          <input 
-            type="text" 
-            className="input-field" 
-            placeholder="Username" 
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            style={{ 
-              padding: '0.85rem 1rem', 
-              backgroundColor: '#2f2f2f', 
-              border: '1px solid rgba(255,255,255,0.1)', 
-              color: 'white',
-              borderRadius: '0.5rem',
-              fontSize: '1rem'
-            }}
-            required 
-          />
-          <input 
-            type="password" 
-            className="input-field" 
-            placeholder="Password" 
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            style={{ 
-              padding: '0.85rem 1rem', 
-              backgroundColor: '#2f2f2f', 
-              border: '1px solid rgba(255,255,255,0.1)', 
-              color: 'white',
-              borderRadius: '0.5rem',
-              fontSize: '1rem'
-            }}
-            required 
-          />
+        <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <div style={{ position: 'relative' }}>
+            <User size={18} style={{ position: 'absolute', left: '1.25rem', top: '50%', transform: 'translateY(-50%)', color: '#444' }} />
+            <input 
+              type="text" 
+              placeholder="Username" 
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              style={{ 
+                width: '100%',
+                padding: '1.1rem 1.1rem 1.1rem 3.5rem', 
+                backgroundColor: 'rgba(0, 0, 0, 0.3)', 
+                border: '1px solid rgba(255, 255, 255, 0.05)', 
+                color: 'white',
+                borderRadius: '1.25rem',
+                fontSize: '1rem',
+                outline: 'none',
+                transition: 'all 0.2s'
+              }}
+              required 
+            />
+          </div>
+          <div style={{ position: 'relative' }}>
+            <Lock size={18} style={{ position: 'absolute', left: '1.25rem', top: '50%', transform: 'translateY(-50%)', color: '#444' }} />
+            <input 
+              type="password" 
+              placeholder="Password" 
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              style={{ 
+                width: '100%',
+                padding: '1.1rem 1.1rem 1.1rem 3.5rem', 
+                backgroundColor: 'rgba(0, 0, 0, 0.3)', 
+                border: '1px solid rgba(255, 255, 255, 0.05)', 
+                color: 'white',
+                borderRadius: '1.25rem',
+                fontSize: '1rem',
+                outline: 'none',
+                transition: 'all 0.2s'
+              }}
+              required 
+            />
+          </div>
           
           <button 
             type="submit" 
             disabled={loading} 
             style={{ 
-              marginTop: '0.5rem',
-              padding: '0.85rem',
-              backgroundColor: '#10a37f', // ChatGPT Green
+              marginTop: '1.5rem',
+              padding: '1.1rem',
+              background: 'linear-gradient(to right, #6366f1, #a855f7)',
               color: 'white',
               border: 'none',
-              borderRadius: '0.5rem',
-              fontWeight: '600',
+              borderRadius: '1.25rem',
+              fontWeight: '700',
               fontSize: '1rem',
               cursor: loading ? 'default' : 'pointer',
-              transition: 'background-color 0.2s'
+              transition: 'all 0.2s',
+              boxShadow: '0 10px 30px rgba(99, 102, 241, 0.3)'
             }}
-            onMouseOver={(e) => { if(!loading) e.target.style.backgroundColor = '#1a7f64'; }}
-            onMouseOut={(e) => { if(!loading) e.target.style.backgroundColor = '#10a37f'; }}
+            onMouseOver={(e) => { if(!loading) e.target.style.transform = 'translateY(-2px)'; }}
+            onMouseOut={(e) => { if(!loading) e.target.style.transform = 'translateY(0)'; }}
           >
-            {loading ? 'Processing...' : 'Continue'}
+            {loading ? 'Authenticating...' : 'Enter Workspace'}
           </button>
         </form>
         
-        <p style={{ marginTop: '2rem', fontSize: '0.85rem', color: '#a3a3a3' }}>
-          New to StudySphere? Use any username to get started.
-        </p>
+        <div style={{ marginTop: '3.5rem', paddingTop: '2rem', borderTop: '1px solid rgba(255, 255, 255, 0.03)' }}>
+          <p style={{ fontSize: '0.85rem', color: '#444', lineHeight: '1.6' }}>
+            New to StudySphere? <br/>
+            <span style={{ color: '#555' }}>Simply enter a username & password to create an account.</span>
+          </p>
+        </div>
       </div>
     </div>
   );

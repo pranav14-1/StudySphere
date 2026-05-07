@@ -19,12 +19,15 @@ const Dashboard = () => {
   // Modal states
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [wsToEdit, setWsToEdit] = useState(null);
+  const [wsToDelete, setWsToDelete] = useState(null);
   const [newWsTitle, setNewWsTitle] = useState('');
   const [newWsDesc, setNewWsDesc] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   
-  // Chat management states
-  const [editingId, setEditingId] = useState(null);
+  // UI states
   const [editTitle, setEditTitle] = useState('');
   const [hoveredWsId, setHoveredWsId] = useState(null);
 
@@ -132,46 +135,52 @@ const Dashboard = () => {
 
   const startEditing = (e, ws) => {
     e.stopPropagation();
-    setEditingId(ws.id);
+    setWsToEdit(ws);
     setEditTitle(ws.title);
+    setShowEditModal(true);
   };
 
-  const handleRename = async (e, id) => {
-    e.stopPropagation();
-    if (!editTitle.trim()) {
-      setEditingId(null);
-      return;
-    }
+  const handleUpdateWorkspace = async (e) => {
+    e.preventDefault();
+    if (!editTitle.trim() || !wsToEdit) return;
     try {
-      await workspaces.update(id, editTitle);
-      setAllWorkspaces(allWorkspaces.map(w => w.id === id ? { ...w, title: editTitle } : w));
-      if (workspace && workspace.id === id) {
+      await workspaces.update(wsToEdit.id, editTitle);
+      setAllWorkspaces(allWorkspaces.map(w => w.id === wsToEdit.id ? { ...w, title: editTitle } : w));
+      if (workspace && workspace.id === wsToEdit.id) {
         setWorkspace({ ...workspace, title: editTitle });
       }
-      setEditingId(null);
+      setShowEditModal(false);
+      setWsToEdit(null);
     } catch (err) {
-      alert("Failed to rename workspace");
+      alert("Failed to update workspace");
     }
   };
 
-  const handleDelete = async (e, id) => {
+  const handleDelete = (e, ws) => {
     e.stopPropagation();
-    if (window.confirm("Are you sure you want to delete this workspace? This cannot be undone.")) {
-      try {
-        await workspaces.delete(id);
-        const updatedWorkspaces = allWorkspaces.filter(w => w.id !== id);
-        setAllWorkspaces(updatedWorkspaces);
-        if (workspace && workspace.id === id) {
-          if (updatedWorkspaces.length > 0) {
-            switchWorkspace(updatedWorkspaces[0]);
-          } else {
-            setWorkspace(null);
-            wsService.disconnect();
-          }
+    setWsToDelete(ws);
+    setShowDeleteModal(true);
+  };
+
+  const confirmDelete = async () => {
+    if (!wsToDelete) return;
+    try {
+      const id = wsToDelete.id;
+      await workspaces.delete(id);
+      const updatedWorkspaces = allWorkspaces.filter(w => w.id !== id);
+      setAllWorkspaces(updatedWorkspaces);
+      if (workspace && workspace.id === id) {
+        if (updatedWorkspaces.length > 0) {
+          switchWorkspace(updatedWorkspaces[0]);
+        } else {
+          setWorkspace(null);
+          wsService.disconnect();
         }
-      } catch (err) {
-        alert("Failed to delete workspace: " + (err.response?.data?.detail || err.message));
       }
+      setShowDeleteModal(false);
+      setWsToDelete(null);
+    } catch (err) {
+      alert("Failed to delete workspace: " + (err.response?.data?.detail || err.message));
     }
   };
 
@@ -180,12 +189,12 @@ const Dashboard = () => {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', backgroundColor: 'var(--bg-color)' }}>
-      {/* Left Sidebar (Darker theme usually) */}
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', backgroundColor: '#0a0a0a' }}>
+      {/* Sidebar */}
       <div style={{ 
         width: '260px', 
-        backgroundColor: '#171717', // ChatGPT style dark sidebar
-        borderRight: '1px solid var(--border-color)',
+        backgroundColor: '#171717', 
+        borderRight: '1px solid rgba(255,255,255,0.05)',
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
@@ -193,123 +202,105 @@ const Dashboard = () => {
         color: '#ececec'
       }}>
         
-        {/* Sidebar Header: Brand & New Chat */}
-        <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-            <Layout size={20} color="var(--primary-brand)" />
-            <h2 style={{ fontSize: '1.1rem', margin: 0, fontWeight: '600' }}>StudySphere</h2>
+        {/* Sidebar Header */}
+        <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
+            <div style={{ 
+              width: '32px', height: '32px', borderRadius: '8px', 
+              background: 'var(--gradient-primary)', display: 'flex', 
+              alignItems: 'center', justifyContent: 'center', color: 'white' 
+            }}>
+              <Layout size={18} />
+            </div>
+            <h2 style={{ fontSize: '1.25rem', margin: 0, fontWeight: '700', letterSpacing: '-0.02em' }}>StudySphere</h2>
           </div>
           
           <button 
             onClick={() => setShowCreateModal(true)} 
             style={{ 
-              backgroundColor: 'transparent', 
-              border: '1px solid rgba(255,255,255,0.2)', 
-              padding: '0.75rem', 
-              borderRadius: 'var(--radius-md)', 
+              background: 'linear-gradient(to right, #6366f1, #a855f7)', 
+              border: 'none', 
+              padding: '0.85rem', 
+              borderRadius: '1rem', 
               color: 'white', 
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
-              transition: 'background-color 0.2s'
+              justifyContent: 'center',
+              fontWeight: '600',
+              fontSize: '0.95rem',
+              gap: '0.5rem',
+              boxShadow: '0 4px 15px rgba(99, 102, 241, 0.3)',
+              transition: 'transform 0.2s'
             }}
-            onMouseOver={(e) => e.target.style.backgroundColor = 'rgba(255,255,255,0.1)'}
-            onMouseOut={(e) => e.target.style.backgroundColor = 'transparent'}
+            onMouseOver={(e) => e.target.style.transform = 'scale(1.02)'}
+            onMouseOut={(e) => e.target.style.transform = 'scale(1)'}
           >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span style={{ fontSize: '1.2rem', lineHeight: 1 }}>+</span> New Workspace
-            </span>
+            <span style={{ fontSize: '1.2rem', lineHeight: 1 }}>+</span> New Workspace
           </button>
 
           <button 
             onClick={() => setShowJoinModal(true)} 
             style={{ 
-              backgroundColor: 'transparent', 
-              border: 'none', 
-              padding: '0.5rem', 
-              borderRadius: 'var(--radius-md)', 
+              backgroundColor: '#262626', 
+              border: '1px solid rgba(255,255,255,0.05)', 
+              padding: '0.75rem', 
+              borderRadius: '1rem', 
               color: '#a3a3a3', 
               cursor: 'pointer',
-              textAlign: 'left',
-              fontSize: '0.9rem'
+              fontSize: '0.9rem',
+              transition: 'background-color 0.2s'
             }}
-            onMouseOver={(e) => e.target.style.backgroundColor = 'rgba(255,255,255,0.05)'}
-            onMouseOut={(e) => e.target.style.backgroundColor = 'transparent'}
+            onMouseOver={(e) => e.target.style.backgroundColor = '#333'}
+            onMouseOut={(e) => e.target.style.backgroundColor = '#262626'}
           >
             Join with Code
           </button>
         </div>
 
-        {/* Workspace List (Chat History Equivalent) */}
+        {/* Workspace Selection / List */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '0 1rem' }}>
-          <div style={{ fontSize: '0.75rem', color: '#a3a3a3', marginTop: '1rem', marginBottom: '0.5rem', fontWeight: '500', paddingLeft: '0.5rem' }}>
-            Workspaces
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-            {allWorkspaces.map(ws => (
-              <div 
-                key={ws.id} 
-                onClick={() => { if(editingId !== ws.id) switchWorkspace(ws); }}
-                style={{ 
-                  padding: '0.6rem 0.75rem', 
-                  borderRadius: 'var(--radius-md)', 
-                  cursor: 'pointer',
-                  backgroundColor: workspace?.id === ws.id ? 'rgba(255,255,255,0.1)' : 'transparent',
-                  color: workspace?.id === ws.id ? 'white' : '#ececec',
-                  fontSize: '0.9rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '0.5rem'
-                }}
-                onMouseEnter={() => setHoveredWsId(ws.id)}
-                onMouseLeave={() => setHoveredWsId(null)}
-              >
-                {editingId === ws.id ? (
-                  <div style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '0.5rem' }} onClick={e => e.stopPropagation()}>
-                    <input 
-                      autoFocus
-                      value={editTitle}
-                      onChange={e => setEditTitle(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') handleRename(e, ws.id);
-                        if (e.key === 'Escape') setEditingId(null);
-                      }}
-                      style={{ 
-                        flex: 1, 
-                        background: '#2f2f2f', 
-                        border: '1px solid var(--primary-brand)', 
-                        color: 'white', 
-                        padding: '0.2rem 0.5rem', 
-                        borderRadius: '4px',
-                        fontSize: '0.9rem',
-                        outline: 'none'
-                      }} 
-                    />
-                    <Check size={16} onClick={(e) => handleRename(e, ws.id)} style={{ color: 'var(--success-color)', cursor: 'pointer' }} />
-                    <X size={16} onClick={(e) => { e.stopPropagation(); setEditingId(null); }} style={{ color: '#a3a3a3', cursor: 'pointer' }} />
-                  </div>
-                ) : (
-                  <>
+          {allWorkspaces.length > 0 && (
+            <div style={{ marginBottom: '2rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                {allWorkspaces.map(ws => (
+                  <div 
+                    key={ws.id} 
+                    onClick={() => switchWorkspace(ws)}
+                    style={{ 
+                      padding: '0.75rem 1rem', 
+                      borderRadius: '1rem', 
+                      cursor: 'pointer',
+                      backgroundColor: workspace?.id === ws.id ? '#262626' : 'transparent',
+                      color: workspace?.id === ws.id ? 'white' : '#888',
+                      fontSize: '0.95rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      border: workspace?.id === ws.id ? '1px solid rgba(255,255,255,0.05)' : '1px solid transparent',
+                      transition: 'all 0.2s'
+                    }}
+                    onMouseEnter={() => setHoveredWsId(ws.id)}
+                    onMouseLeave={() => setHoveredWsId(null)}
+                  >
                     <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
                       {ws.title}
                     </div>
                     {hoveredWsId === ws.id && (
                       <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0 }}>
-                        <Edit2 size={14} color="#a3a3a3" style={{ cursor: 'pointer' }} onClick={(e) => startEditing(e, ws)} />
-                        <Trash2 size={14} color="#a3a3a3" style={{ cursor: 'pointer' }} onClick={(e) => handleDelete(e, ws.id)} />
+                        <Edit2 size={14} onClick={(e) => startEditing(e, ws)} />
+                        <Trash2 size={14} onClick={(e) => handleDelete(e, ws)} />
                       </div>
                     )}
-                  </>
-                )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          )}
           
           {workspace && (
-            <div style={{ marginTop: '2rem', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '1.5rem' }}>
-              <div style={{ fontSize: '0.75rem', color: '#a3a3a3', marginBottom: '0.8rem', fontWeight: '600', paddingLeft: '0.5rem', letterSpacing: '0.05em' }}>
+            <div style={{ marginTop: '1rem' }}>
+              <div style={{ fontSize: '0.7rem', color: '#666', marginBottom: '1rem', fontWeight: '700', paddingLeft: '0.5rem', letterSpacing: '0.1em' }}>
                 DOCUMENTS
               </div>
               <FileUploadPanel workspaceId={workspace.id} />
@@ -317,36 +308,47 @@ const Dashboard = () => {
           )}
         </div>
 
-        {/* User Profile / Footer */}
-        <div style={{ padding: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+        {/* Sidebar Footer */}
+        <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           {workspace && (
             <button 
               onClick={handleGenerateInvite} 
               style={{ 
-                backgroundColor: 'transparent', 
+                backgroundColor: '#262626', 
                 border: 'none', 
                 color: '#a3a3a3', 
-                padding: '0.5rem', 
+                padding: '0.85rem', 
+                borderRadius: '1rem',
                 cursor: 'pointer',
-                textAlign: 'left',
-                fontSize: '0.85rem'
+                fontSize: '0.9rem',
+                fontWeight: '500',
+                transition: 'background-color 0.2s'
               }}
+              onMouseOver={(e) => e.target.style.backgroundColor = '#333'}
+              onMouseOut={(e) => e.target.style.backgroundColor = '#262626'}
             >
               Share Invite Code
             </button>
           )}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem' }}>
-            <span style={{ fontSize: '0.9rem', fontWeight: '500' }}>{username}</span>
+          
+          <div style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            justifyContent: 'space-between', 
+            padding: '0.75rem 1rem',
+            backgroundColor: 'rgba(255,255,255,0.02)',
+            borderRadius: '1rem',
+            border: '1px solid rgba(255,255,255,0.05)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: '#333', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem' }}>
+                {username.charAt(0).toUpperCase()}
+              </div>
+              <span style={{ fontSize: '0.9rem', fontWeight: '600' }}>{username}</span>
+            </div>
             <button 
               onClick={handleLogout} 
-              style={{ 
-                backgroundColor: 'transparent', 
-                border: 'none', 
-                color: '#a3a3a3', 
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center'
-              }}
+              style={{ backgroundColor: 'transparent', border: 'none', color: '#666', cursor: 'pointer' }}
               title="Log out"
             >
               <LogOut size={16} />
@@ -356,63 +358,64 @@ const Dashboard = () => {
       </div>
 
       {/* Main Chat Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', position: 'relative', backgroundColor: '#212121', color: '#ececec' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
         {workspace ? <ChatPanel workspaceId={workspace.id} username={username} /> : <div style={{ margin: 'auto', color: '#a3a3a3' }}>Select a workspace to start</div>}
       </div>
 
-      {/* ChatGPT Style Modals */}
+      {/* Premium Modals */}
       {showCreateModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(4px)' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.9)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(12px)' }}>
           <div style={{ 
-            backgroundColor: '#2f2f2f', 
+            background: 'rgba(255, 255, 255, 0.02)', 
+            backdropFilter: 'blur(24px)',
             width: '100%', 
             maxWidth: '440px', 
-            borderRadius: '1rem', 
-            padding: '2rem',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
-            border: '1px solid rgba(255,255,255,0.1)'
+            borderRadius: '2.5rem', 
+            padding: '3rem 2.5rem',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+            border: '1px solid rgba(255,255,255,0.05)'
           }}>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: '600', marginBottom: '1.5rem', color: 'white' }}>Create new workspace</h2>
-            <form onSubmit={handleCreateWorkspace} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <h2 style={{ fontSize: '1.75rem', fontWeight: '800', marginBottom: '1.5rem', color: 'white', letterSpacing: '-0.03em' }}>New Workspace</h2>
+            <form onSubmit={handleCreateWorkspace} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                <label style={{ fontSize: '0.8rem', color: '#a3a3a3', fontWeight: '500' }}>WORKSPACE NAME</label>
+                <label style={{ fontSize: '0.7rem', color: '#666', fontWeight: '700', letterSpacing: '0.1em' }}>WORKSPACE NAME</label>
                 <input 
                   autoFocus
                   style={{ 
-                    padding: '0.75rem 1rem', 
-                    backgroundColor: '#212121', 
-                    border: '1px solid rgba(255,255,255,0.1)', 
+                    padding: '1.1rem', 
+                    backgroundColor: 'rgba(0,0,0,0.3)', 
+                    border: '1px solid rgba(255,255,255,0.05)', 
                     color: 'white',
-                    borderRadius: '0.5rem',
-                    fontSize: '0.95rem',
+                    borderRadius: '1.25rem',
+                    fontSize: '1rem',
                     outline: 'none'
                   }} 
-                  placeholder="e.g. Physics Exam Prep" 
+                  placeholder="e.g. Quantum Physics" 
                   value={newWsTitle} 
                   onChange={e => setNewWsTitle(e.target.value)} 
                   required 
                 />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                <label style={{ fontSize: '0.8rem', color: '#a3a3a3', fontWeight: '500' }}>DESCRIPTION (OPTIONAL)</label>
+                <label style={{ fontSize: '0.7rem', color: '#666', fontWeight: '700', letterSpacing: '0.1em' }}>DESCRIPTION (OPTIONAL)</label>
                 <input 
                   style={{ 
-                    padding: '0.75rem 1rem', 
-                    backgroundColor: '#212121', 
-                    border: '1px solid rgba(255,255,255,0.1)', 
+                    padding: '1.1rem', 
+                    backgroundColor: 'rgba(0,0,0,0.3)', 
+                    border: '1px solid rgba(255,255,255,0.05)', 
                     color: 'white',
-                    borderRadius: '0.5rem',
-                    fontSize: '0.95rem',
+                    borderRadius: '1.25rem',
+                    fontSize: '1rem',
                     outline: 'none'
                   }} 
-                  placeholder="What is this workspace for?" 
+                  placeholder="What's the focus?" 
                   value={newWsDesc} 
                   onChange={e => setNewWsDesc(e.target.value)} 
                 />
               </div>
-              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.5rem' }}>
-                <button type="button" onClick={() => setShowCreateModal(false)} style={{ flex: 1, padding: '0.75rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.1)', color: 'white', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '0.95rem' }}>Cancel</button>
-                <button type="submit" style={{ flex: 1, padding: '0.75rem', backgroundColor: '#10a37f', border: 'none', color: 'white', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Create</button>
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+                <button type="button" onClick={() => setShowCreateModal(false)} style={{ flex: 1, padding: '1rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.05)', color: '#666', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Cancel</button>
+                <button type="submit" style={{ flex: 1, padding: '1rem', background: 'linear-gradient(to right, #6366f1, #a855f7)', border: 'none', color: 'white', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '700', boxShadow: '0 8px 24px rgba(99, 102, 241, 0.3)' }}>Create</button>
               </div>
             </form>
           </div>
@@ -420,42 +423,122 @@ const Dashboard = () => {
       )}
       
       {showJoinModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(4px)' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.9)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(12px)' }}>
           <div style={{ 
-            backgroundColor: '#2f2f2f', 
+            background: 'rgba(255, 255, 255, 0.02)', 
+            backdropFilter: 'blur(24px)',
             width: '100%', 
             maxWidth: '440px', 
-            borderRadius: '1rem', 
-            padding: '2rem',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
-            border: '1px solid rgba(255,255,255,0.1)'
+            borderRadius: '2.5rem', 
+            padding: '3rem 2.5rem',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+            border: '1px solid rgba(255,255,255,0.05)'
           }}>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: '600', marginBottom: '1.5rem', color: 'white' }}>Join workspace</h2>
-            <form onSubmit={handleJoinWorkspace} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <h2 style={{ fontSize: '1.75rem', fontWeight: '800', marginBottom: '1.5rem', color: 'white', letterSpacing: '-0.03em' }}>Join Workspace</h2>
+            <form onSubmit={handleJoinWorkspace} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                <label style={{ fontSize: '0.8rem', color: '#a3a3a3', fontWeight: '500' }}>INVITE CODE</label>
+                <label style={{ fontSize: '0.7rem', color: '#666', fontWeight: '700', letterSpacing: '0.1em' }}>INVITE CODE</label>
                 <input 
                   autoFocus
                   style={{ 
-                    padding: '0.75rem 1rem', 
-                    backgroundColor: '#212121', 
-                    border: '1px solid rgba(255,255,255,0.1)', 
+                    padding: '1.1rem', 
+                    backgroundColor: 'rgba(0,0,0,0.3)', 
+                    border: '1px solid rgba(255,255,255,0.05)', 
                     color: 'white',
-                    borderRadius: '0.5rem',
-                    fontSize: '0.95rem',
-                    outline: 'none'
+                    borderRadius: '1.25rem',
+                    fontSize: '1.25rem',
+                    outline: 'none',
+                    textAlign: 'center',
+                    letterSpacing: '0.25em',
+                    fontWeight: '700'
                   }} 
-                  placeholder="Paste code here..." 
+                  placeholder="ABC-123" 
                   value={inviteCode} 
                   onChange={e => setInviteCode(e.target.value)} 
                   required 
                 />
               </div>
-              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.5rem' }}>
-                <button type="button" onClick={() => setShowJoinModal(false)} style={{ flex: 1, padding: '0.75rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.1)', color: 'white', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '0.95rem' }}>Cancel</button>
-                <button type="submit" style={{ flex: 1, padding: '0.75rem', backgroundColor: '#10a37f', border: 'none', color: 'white', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Join</button>
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+                <button type="button" onClick={() => setShowJoinModal(false)} style={{ flex: 1, padding: '1rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.05)', color: '#666', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Cancel</button>
+                <button type="submit" style={{ flex: 1, padding: '1rem', background: 'linear-gradient(to right, #6366f1, #a855f7)', border: 'none', color: 'white', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '700', boxShadow: '0 8px 24px rgba(99, 102, 241, 0.3)' }}>Join Now</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {showEditModal && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.9)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(12px)' }}>
+          <div style={{ 
+            background: 'rgba(255, 255, 255, 0.02)', 
+            backdropFilter: 'blur(24px)',
+            width: '100%', 
+            maxWidth: '440px', 
+            borderRadius: '2.5rem', 
+            padding: '3rem 2.5rem',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+            border: '1px solid rgba(255,255,255,0.05)'
+          }}>
+            <h2 style={{ fontSize: '1.75rem', fontWeight: '800', marginBottom: '1.5rem', color: 'white', letterSpacing: '-0.03em' }}>Edit Workspace</h2>
+            <form onSubmit={handleUpdateWorkspace} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                <label style={{ fontSize: '0.7rem', color: '#666', fontWeight: '700', letterSpacing: '0.1em' }}>NEW NAME</label>
+                <input 
+                  autoFocus
+                  style={{ 
+                    padding: '1.1rem', 
+                    backgroundColor: 'rgba(0,0,0,0.3)', 
+                    border: '1px solid rgba(255,255,255,0.05)', 
+                    color: 'white',
+                    borderRadius: '1.25rem',
+                    fontSize: '1rem',
+                    outline: 'none'
+                  }} 
+                  placeholder="Workspace Title" 
+                  value={editTitle} 
+                  onChange={e => setEditTitle(e.target.value)} 
+                  required 
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+                <button type="button" onClick={() => { setShowEditModal(false); setWsToEdit(null); }} style={{ flex: 1, padding: '1rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.05)', color: '#666', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Cancel</button>
+                <button type="submit" style={{ flex: 1, padding: '1rem', background: 'linear-gradient(to right, #6366f1, #a855f7)', border: 'none', color: 'white', borderRadius: '1.25rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '700', boxShadow: '0 8px 24px rgba(99, 102, 241, 0.3)' }}>Update</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showDeleteModal && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.9)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, backdropFilter: 'blur(12px)' }}>
+          <div style={{ 
+            background: 'rgba(255, 255, 255, 0.02)', 
+            backdropFilter: 'blur(24px)',
+            width: '100%', 
+            maxWidth: '420px', 
+            borderRadius: '2.5rem', 
+            padding: '3.5rem 2.5rem',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+            border: '1px solid rgba(255,255,255,0.05)',
+            textAlign: 'center'
+          }}>
+            <div style={{ 
+              width: '72px', height: '72px', borderRadius: '1.5rem', 
+              background: 'rgba(239, 68, 68, 0.05)', display: 'flex', 
+              alignItems: 'center', justifyContent: 'center', margin: '0 auto 2rem',
+              color: '#ef4444'
+            }}>
+              <Trash2 size={32} />
+            </div>
+            <h2 style={{ fontSize: '1.5rem', fontWeight: '700', marginBottom: '1rem', color: 'white', letterSpacing: '-0.02em' }}>Delete Workspace?</h2>
+            <p style={{ color: '#a3a3a3', marginBottom: '2rem', fontSize: '0.95rem', lineHeight: '1.5' }}>
+              Are you sure you want to delete <strong style={{ color: 'white' }}>{wsToDelete?.title}</strong>? <br/>
+              This action cannot be undone and all study context will be lost.
+            </p>
+            <div style={{ display: 'flex', gap: '1rem' }}>
+              <button onClick={() => setShowDeleteModal(false)} style={{ flex: 1, padding: '1rem', backgroundColor: 'transparent', border: '1px solid rgba(255,255,255,0.1)', color: 'white', borderRadius: '1rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600' }}>Cancel</button>
+              <button onClick={confirmDelete} style={{ flex: 1, padding: '1rem', backgroundColor: '#ef4444', border: 'none', color: 'white', borderRadius: '1rem', cursor: 'pointer', fontSize: '0.95rem', fontWeight: '600', boxShadow: '0 4px 12px rgba(239, 68, 68, 0.3)' }}>Delete</button>
+            </div>
           </div>
         </div>
       )}
