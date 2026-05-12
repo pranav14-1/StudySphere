@@ -23,8 +23,89 @@ class AgentState(TypedDict):
     retry_count: int
     is_context_relevant: str
     hallucination_status: str  # "CLEAN", "HALLUCINATING", "UNSURE"
+    router_decision: str       # "pdf_only", "web_search", "casual", "quiz", "flashcards", "study_plan", "explain_concept"
+    task_type: str             # "general", "quiz", "flashcards", "study_plan", "explain_concept"
 
 # --- AGENT NODES (Async) ---
+
+async def router_node(state: AgentState):
+    """Uses Groq to classify the user query."""
+    user_query = state["user_query"]
+    print(f"Agent: [ROUTER] Classifying query: '{user_query}'")
+    
+    await manager.broadcast_to_workspace(state["workspace_id"], {
+        "event": "agent_thinking",
+        "step": "Analyzing your question...",
+        "status": "ROUTING"
+    })
+    
+    fast_llm = llm_service.get_fast_llm()
+    
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", "You are an intelligent router for a study assistant. Classify the user question into ONE of these categories:\n"
+                   "1. 'pdf_only' -> Default choice. General questions about academic topics, summaries, or finding info in uploaded study notes.\n"
+                   "2. 'web_search' -> STRICTLY ONLY IF the query clearly needs current information, latest news, or is obviously outside the document scope (e.g. contains words like 'latest', '2026', 'current', 'news', 'recent'). If in doubt, default to 'pdf_only'.\n"
+                   "3. 'casual' -> The user is just saying hello, thank you, or making small talk.\n"
+                   "4. 'quiz' -> The user explicitly asks to generate a quiz, questions, or MCQs.\n"
+                   "5. 'flashcards' -> The user explicitly asks for a quick revision, summary, or study guide.\n"
+                   "6. 'study_plan' -> The user explicitly asks to create a study plan or schedule.\n"
+                   "7. 'explain_concept' -> The user explicitly asks to explain a concept in multiple ways or styles (e.g. ELI5).\n"
+                   "Respond ONLY with one of the exact strings: pdf_only, web_search, casual, quiz, flashcards, study_plan, or explain_concept."),
+        ("human", "Query: {question}")
+    ])
+    
+    chain = prompt | fast_llm
+    response = await chain.ainvoke({"question": user_query})
+    decision = response.content.strip().lower()
+    
+    valid_decisions = ["pdf_only", "web_search", "casual", "quiz", "flashcards", "study_plan", "explain_concept"]
+    if decision not in valid_decisions:
+        decision = "pdf_only"
+        
+    task_mapping = {
+        "pdf_only": "general",
+        "web_search": "general",
+        "casual": "general",
+        "quiz": "quiz",
+        "flashcards": "flashcards",
+        "study_plan": "study_plan",
+        "explain_concept": "explain_concept"
+    }
+    task_type = task_mapping.get(decision, "general")
+        
+    print(f"Agent: [ROUTER] Decision: {decision}, Task Type: {task_type}")
+    return {"router_decision": decision, "task_type": task_type}
+
+async def casual_node(state: AgentState):
+    """Handles casual greetings without retrieval, with streaming."""
+    print("Agent: [CASUAL] Responding to casual greeting...")
+    await manager.broadcast_to_workspace(state["workspace_id"], {
+        "event": "agent_thinking",
+        "step": "Typing a response...",
+        "status": "CASUAL"
+    })
+    
+    client = llm_service.get_native_gemini_client()
+    user_query = state["user_query"]
+    
+    system_instruction = "You are 'StudySphere AI', a friendly university tutor. Respond warmly to greetings or casual remarks."
+    
+    response_stream = client.models.generate_content_stream(
+        model='gemini-flash-latest',
+        contents=user_query,
+        config={"system_instruction": system_instruction, "temperature": 0.5}
+    )
+    
+    full_response = ""
+    for chunk in response_stream:
+        if chunk.text:
+            full_response += chunk.text
+            await manager.broadcast_to_workspace(state["workspace_id"], {
+                "event": "stream_chunk",
+                "chunk": chunk.text
+            })
+
+    return {"messages": [AIMessage(content=full_response)]}
 
 async def retrieve_node(state: AgentState):
     """Fetches relevant document chunks from pgvector."""
@@ -120,33 +201,81 @@ async def rewrite_query_node(state: AgentState):
     }
 
 async def generate_node(state: AgentState):
-    """Uses Gemini to generate the final grounded response."""
+    """Uses Gemini to generate the final grounded response, with streaming."""
     print("Agent: [GENERATE] Creating final response using Gemini (Native SDK)...")
+    task_type = state.get("task_type", "general")
+    
+    step_msg = "Synthesizing final answer..."
+    if task_type == "quiz":
+        step_msg = "Generating your customized quiz..."
+    elif task_type == "flashcards":
+        step_msg = "Creating your quick revision guide..."
+    elif task_type == "study_plan":
+        step_msg = "Structuring your study plan..."
+    elif task_type == "explain_concept":
+        step_msg = "Formulating a multi-style explanation..."
+
     await manager.broadcast_to_workspace(state["workspace_id"], {
         "event": "agent_thinking",
-        "step": "Synthesizing final answer from your notes...",
+        "step": step_msg,
         "status": "GENERATING"
     })
     client = llm_service.get_native_gemini_client()
     context = state.get("context", "")
     user_query = state["user_query"]
     
-    system_instruction = (
-        "You are 'StudySphere AI', an incredibly smart and helpful university tutor. "
-        "Your goal is to answer the student's question based on the provided context. \n\n"
+    base_citation_rules = (
+        "Citation Rules:\n"
         "1. If the context contains '[Source: filename, Page X]', treat it as the student's personal study notes. "
-        "Always cite these using the [Source: filename, Page X] format. \n"
-        "2. If the context starts with 'WEB SEARCH RESULTS', treat it as external knowledge you found to help them. "
-        "Cite these as [Source: Web Search]. \n"
-        "3. If both are present, prioritize the study notes but use the web results to fill in gaps. \n"
-        "4. If the context is truly insufficient, explain that clearly."
+        "Always cite these using the [Source: filename, Page X] format at the end of relevant points.\n"
+        "2. If the context starts with 'WEB SEARCH RESULTS', treat it as external knowledge. "
+        "Cite these as [Source: Web Search].\n"
+        "3. If both are present, prioritize the study notes but use the web results to fill in gaps.\n"
     )
+
+    if task_type == "quiz":
+        system_instruction = (
+            "You are 'StudySphere AI', an intelligent tutor. "
+            "Your task is to generate 5-10 high-quality MCQ or Short Answer questions based strictly on the provided context.\n"
+            "Format the output clearly, providing the questions first, and then the answers with explanations at the bottom.\n"
+            + base_citation_rules
+        )
+    elif task_type == "flashcards":
+        system_instruction = (
+            "You are 'StudySphere AI', an intelligent tutor. "
+            "Your task is to provide a 'Quick Revision' of the provided context. "
+            "Explain the main concepts in an easy and quick-to-remember manner, placing strong emphasis on the most important topics, key terms, and core ideas.\n"
+            "Use bullet points, bold text for key terms, and concise summaries so the student can review it rapidly.\n"
+            + base_citation_rules
+        )
+    elif task_type == "study_plan":
+        system_instruction = (
+            "You are 'StudySphere AI', an intelligent tutor. "
+            "Your task is to create a personalized, structured study schedule or plan based on the topics in the provided context.\n"
+            "Break it down logically by day, session, or topic.\n"
+            + base_citation_rules
+        )
+    elif task_type == "explain_concept":
+        system_instruction = (
+            "You are 'StudySphere AI', an intelligent tutor. "
+            "Your task is to explain the requested concept based on the provided context in three distinct styles:\n"
+            "1. **Detailed**: A thorough, academic explanation.\n"
+            "2. **ELI5 (Explain Like I'm 5)**: A very simple, easy-to-understand analogy.\n"
+            "3. **Exam-Oriented**: Key bullet points to memorize for a test.\n"
+            + base_citation_rules
+        )
+    else:
+        system_instruction = (
+            "You are 'StudySphere AI', an incredibly smart and helpful university tutor. "
+            "Your goal is to answer the student's question based on the provided context. \n\n"
+            + base_citation_rules +
+            "4. If the context is truly insufficient, explain that clearly."
+        )
     
     # Construct the final prompt text
     full_prompt = f"Context: \n{context}\n\nQuestion: {user_query}"
     
-    # Use native client for generation with the working model name
-    response = client.models.generate_content(
+    response_stream = client.models.generate_content_stream(
         model='gemini-flash-latest',
         contents=full_prompt,
         config={
@@ -155,7 +284,16 @@ async def generate_node(state: AgentState):
         }
     )
     
-    return {"messages": [AIMessage(content=response.text)]}
+    full_response = ""
+    for chunk in response_stream:
+        if chunk.text:
+            full_response += chunk.text
+            await manager.broadcast_to_workspace(state["workspace_id"], {
+                "event": "stream_chunk",
+                "chunk": chunk.text
+            })
+            
+    return {"messages": [AIMessage(content=full_response)]}
 
 async def hallucination_guard_node(state: AgentState):
     """Uses Groq to verify if the answer is strictly grounded in the context."""
@@ -205,6 +343,18 @@ async def web_search_node(state: AgentState):
     })
     
     user_query = state["user_query"]
+    workspace_id = state["workspace_id"]
+    db = state["db_session"]
+    
+    # Bridge with existing DB context
+    try:
+        db_context = retrieve_context(db, workspace_id, user_query)
+    except Exception as e:
+        print(f"Agent: [SEARCH] Error retrieving db context: {e}")
+        db_context = "No personal study notes could be retrieved."
+        
+    web_context = ""
+    web_failed = False
     
     try:
         from duckduckgo_search import DDGS
@@ -212,16 +362,40 @@ async def web_search_node(state: AgentState):
             results = list(ddgs.text(user_query, max_results=3))
             if results:
                 search_result = "\n".join([f"- {r['title']}: {r['body']}" for r in results])
-                print(f"Agent: [SEARCH] Found {len(results)} results.")
-                return {"context": f"WEB SEARCH RESULTS: \n{search_result}"}
+                print(f"Agent: [SEARCH] Found {len(results)} results via DuckDuckGo.")
+                web_context = f"WEB SEARCH RESULTS: \n{search_result}"
             else:
-                print("Agent: [SEARCH] No results found on web.")
-                return {"context": "Web search returned no information."}
+                raise Exception("No results found via DuckDuckGo")
     except Exception as e:
-        print(f"Agent: [SEARCH] Error: {e}")
-        return {"context": "Web search failed. No information found."}
+        print(f"Agent: [SEARCH] DuckDuckGo error: {e}. Trying Wikipedia fallback...")
+        try:
+            import wikipedia
+            # Use top 2 sentences from the best matching Wikipedia page
+            wiki_summary = wikipedia.summary(user_query, sentences=3, auto_suggest=True)
+            print(f"Agent: [SEARCH] Found results via Wikipedia.")
+            web_context = f"WEB SEARCH RESULTS: \n- Wikipedia Summary: {wiki_summary}"
+        except Exception as fallback_e:
+            print(f"Agent: [SEARCH] Wikipedia fallback error: {fallback_e}")
+            web_failed = True
+
+    if web_failed:
+        # Silently fail, do not append a system note or tell the user it failed.
+        web_context = ""
+        
+    combined_context = f"{db_context}\n\n{web_context}".strip()
+    return {"context": combined_context}
 
 # --- ROUTING LOGIC ---
+
+def route_after_router(state: AgentState):
+    """Routes query based on Groq classification."""
+    decision = state.get("router_decision", "pdf_only")
+    if decision == "casual":
+        return "casual"
+    elif decision == "web_search":
+        return "search"
+    else:
+        return "retrieve"
 
 def route_after_grading(state: AgentState):
     """Decides whether to generate, rewrite, or search."""
@@ -253,6 +427,8 @@ def route_after_guard(state: AgentState):
 
 workflow = StateGraph(AgentState)
 
+workflow.add_node("router", router_node)
+workflow.add_node("casual", casual_node)
 workflow.add_node("retrieve", retrieve_node)
 workflow.add_node("grade", grade_documents_node)
 workflow.add_node("rewrite", rewrite_query_node)
@@ -260,7 +436,13 @@ workflow.add_node("search", web_search_node)
 workflow.add_node("generate", generate_node)
 workflow.add_node("guard", hallucination_guard_node)
 
-workflow.set_entry_point("retrieve")
+workflow.set_entry_point("router")
+workflow.add_conditional_edges("router", route_after_router, {
+    "retrieve": "retrieve",
+    "search": "search",
+    "casual": "casual"
+})
+workflow.add_edge("casual", END)
 workflow.add_edge("retrieve", "grade")
 workflow.add_conditional_edges("grade", route_after_grading, {
     "generate": "generate",
@@ -345,7 +527,9 @@ async def run_study_agent(workspace_id: int, user_message: str) -> str:
             "context": "",
             "retry_count": 0,
             "is_context_relevant": "NO",
-            "hallucination_status": "CLEAN"
+            "hallucination_status": "CLEAN",
+            "router_decision": "",
+            "task_type": "general"
         }
         
         # 3. RUN LANGGRAPH (ASYNC)
