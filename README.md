@@ -60,7 +60,7 @@ Traditional RAG pipelines often suffer from hallucinations and poor retrieval. S
 | **Backend Core** | Python 3.12, FastAPI, WebSockets | Asynchronous API gateway handling background embedding tasks and real-time client state synchronization. |
 | **Data & Storage** | PostgreSQL, pgvector, SQLAlchemy, Alembic | Relational state management and high-speed semantic similarity vector searching via HNSW indices. |
 | **AI / NLP** | LangGraph, LangChain, Groq, Google GenAI | Complex state-machine workflow orchestration, prompt templating, and hybrid LLM inference. |
-| **Evaluation** | RAGAS, Pandas, HuggingFace Datasets | Mathematical evaluation of pipeline accuracy, context precision, and faithfulness. |
+| **Evaluation** | RAGAS, Pandas | Mathematical evaluation of pipeline accuracy, context precision, and faithfulness. |
 
 ---
 
