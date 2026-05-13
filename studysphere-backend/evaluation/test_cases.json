@@ -1,0 +1,62 @@
+[
+  {
+    "question": "What is the primary function of the StudySphere platform?",
+    "ground_truth": "StudySphere is a collaborative hub that merges traditional document management with Agentic RAG[cite: 16]. It functions as a virtual war room for students where the AI acts as an active participant, or Teaching Assistant, rather than a passive chatbot[cite: 17]."
+  },
+  {
+    "question": "What specific actions can a Workspace Admin perform?",
+    "ground_truth": "A Workspace Admin has full control over workspace settings, user invites, and permanent deletion of document embeddings[cite: 19]."
+  },
+  {
+    "question": "Which database system and extension are used for semantic queries?",
+    "ground_truth": "The platform uses PostgreSQL with the pgvector extension[cite: 24]."
+  },
+  {
+    "question": "What is the text chunking strategy defined for document ingestion?",
+    "ground_truth": "Upon PDF upload, the system must chunk text into segments of approximately 500 tokens with a 10% overlap[cite: 41]."
+  },
+  {
+    "question": "What happens if the Agent's initial retrieval fails to answer a query?",
+    "ground_truth": "The Agent uses a Plan-and-Execute loop where it must automatically refine its search parameters and try again if the first retrieval fails[cite: 44]."
+  },
+  {
+    "question": "How are real-time updates broadcasted to workspace members?",
+    "ground_truth": "All user uploads and AI responses are broadcast to all active workspace members via WebSockets within <200ms[cite: 46]."
+  },
+  {
+    "question": "What are the specific performance requirements for semantic search queries?",
+    "ground_truth": "Semantic search queries must return the top 5 relevant chunks in under 500ms for a database of 100,000 chunks[cite: 49]."
+  },
+  {
+    "question": "How does the system ensure heavy processing does not freeze the UI?",
+    "ground_truth": "Heavy processing, such as embedding generation, must be offloaded to FastAPI BackgroundTasks to ensure the UI remains responsive[cite: 50]."
+  },
+  {
+    "question": "What mathematical calculation is used to identify relevant study material?",
+    "ground_truth": "The system calculates the Cosine Similarity between the query vector and document chunk vectors[cite: 57]."
+  },
+  {
+    "question": "What is the exact score threshold for the Agent to process chunks, and why?",
+    "ground_truth": "The Agent only processes chunks where the score is greater than 0.75 to minimize hallucinations[cite: 59]."
+  },
+  {
+    "question": "In the Agent State Machine, what occurs during the GRADE step?",
+    "ground_truth": "During the GRADE step, the AI checks if the retrieved context is sufficient[cite: 64]. If it is not, it rewrites the query and returns to the RETRIEVE step[cite: 65]. If it is sufficient, it proceeds to GENERATE a response[cite: 66]."
+  },
+  {
+    "question": "How does the proposed 'Hallucination Guardrail' function?",
+    "ground_truth": "It implements a small 'Judge Agent' using a faster, cheaper model that cross-references the final response against the retrieved chunks before the user sees it[cite: 71]."
+  },
+  {
+    "question": "What is the monthly subscription cost for the premium tier of StudySphere?",
+    "ground_truth": "The provided document does not contain information about pricing, subscription costs, or premium tiers for the StudySphere platform."
+  },
+  {
+    "question": "Which specific university first piloted the StudySphere platform in their computer science department?",
+    "ground_truth": "The provided document does not mention any universities, pilot programs, or specific departments using the platform."
+  },
+  {
+    "question": "What is the maximum file size limit in megabytes for a PDF uploaded to StudySphere?",
+    "ground_truth": "The provided document details the chunking strategy for PDFs but does not specify a maximum file size limit for uploads."
+  }
+]
