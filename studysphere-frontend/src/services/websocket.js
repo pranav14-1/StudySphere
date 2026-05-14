@@ -18,8 +18,11 @@ class WebSocketService {
       this.ws.close();
     }
     
-    this.ws = new WebSocket(`ws://localhost:8001/ws/${workspaceId}`);
-
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8001';
+    // Convert http:// to ws:// and https:// to wss://
+    const wsUrl = apiUrl.replace(/^http/, 'ws') + `/ws/${workspaceId}`;
+    
+    this.ws = new WebSocket(wsUrl);
     this.ws.onopen = () => {
       console.log(`WebSocket Connected to workspace ${workspaceId}`);
       this.reconnectAttempts = 0;
