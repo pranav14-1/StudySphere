@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { workspaces } from '../services/api';
 import { wsService } from '../services/websocket';
-import { LogOut, Layout, Edit2, Trash2, Check, X } from 'lucide-react';
+import { LogOut, Layout, Edit2, Trash2, Check, X, Menu } from 'lucide-react';
 
 // Components
 import ChatPanel from '../components/ChatPanel';
@@ -30,6 +30,19 @@ const Dashboard = () => {
   // UI states
   const [editTitle, setEditTitle] = useState('');
   const [hoveredWsId, setHoveredWsId] = useState(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth > 768);
+  const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const mobile = window.innerWidth <= 768;
+      setIsMobile(mobile);
+      if (!mobile) setIsSidebarOpen(true);
+      else setIsSidebarOpen(false);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const fetchWorkspaces = async (token) => {
     try {
@@ -189,17 +202,35 @@ const Dashboard = () => {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', backgroundColor: '#0a0a0a' }}>
+    <div style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden', backgroundColor: '#0a0a0a', position: 'relative' }}>
+      {/* Mobile Overlay */}
+      {isMobile && isSidebarOpen && (
+        <div 
+          onClick={() => setIsSidebarOpen(false)}
+          style={{ 
+            position: 'absolute', 
+            top: 0, left: 0, right: 0, bottom: 0, 
+            backgroundColor: 'rgba(0,0,0,0.6)', 
+            zIndex: 90,
+            backdropFilter: 'blur(4px)'
+          }} 
+        />
+      )}
+
       {/* Sidebar */}
       <div style={{ 
-        width: '260px', 
+        width: '280px', 
         backgroundColor: '#171717', 
         borderRight: '1px solid rgba(255,255,255,0.05)',
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
         flexShrink: 0,
-        color: '#ececec'
+        color: '#ececec',
+        position: isMobile ? 'absolute' : 'relative',
+        left: isSidebarOpen ? 0 : '-280px',
+        zIndex: 100,
+        transition: 'left 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
       }}>
         
         {/* Sidebar Header */}
@@ -358,7 +389,30 @@ const Dashboard = () => {
       </div>
 
       {/* Main Chat Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', position: 'relative', width: '100%' }}>
+        {/* Mobile Header */}
+        {isMobile && (
+          <div style={{ 
+            height: '64px', 
+            display: 'flex', 
+            alignItems: 'center', 
+            padding: '0 1.25rem', 
+            borderBottom: '1px solid rgba(255,255,255,0.05)',
+            backgroundColor: 'rgba(10,10,10,0.8)',
+            backdropFilter: 'blur(12px)',
+            gap: '1rem'
+          }}>
+            <button 
+              onClick={() => setIsSidebarOpen(true)}
+              style={{ backgroundColor: 'transparent', border: 'none', color: 'white', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+            >
+              <Menu size={24} />
+            </button>
+            <div style={{ fontWeight: '700', fontSize: '1.1rem', letterSpacing: '-0.02em', color: 'white' }}>
+              {workspace?.title || 'StudySphere'}
+            </div>
+          </div>
+        )}
         {workspace ? <ChatPanel workspaceId={workspace.id} username={username} /> : <div style={{ margin: 'auto', color: '#a3a3a3' }}>Select a workspace to start</div>}
       </div>
 

@@ -9,6 +9,13 @@ const Login = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+
+  React.useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth <= 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -55,7 +62,7 @@ const Login = () => {
         width: '100%', 
         maxWidth: '420px', 
         textAlign: 'center',
-        padding: '3.5rem 2.5rem',
+        padding: isMobile ? '2.5rem 1.5rem' : '3.5rem 2.5rem',
         background: 'rgba(255, 255, 255, 0.02)',
         backdropFilter: 'blur(24px)',
         borderRadius: '2.5rem',

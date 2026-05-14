@@ -99,6 +99,13 @@ const ChatPanel = ({ workspaceId, username }) => {
   const [isConnected, setIsConnected] = useState(false);
   const [hasDocuments, setHasDocuments] = useState(false);
   const [showActions, setShowActions] = useState(false);
+  const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+
+  useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth <= 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
   const messagesEndRef = useRef(null);
   const thoughtTraceRef = useRef([]);
 
@@ -348,7 +355,7 @@ const ChatPanel = ({ workspaceId, username }) => {
         bottom: 0, 
         left: 0, 
         right: 0, 
-        padding: '2rem',
+        padding: isMobile ? '1rem' : '2rem',
         background: 'linear-gradient(to top, #0a0a0a 60%, transparent)',
         display: 'flex',
         flexDirection: 'column',
@@ -363,9 +370,9 @@ const ChatPanel = ({ workspaceId, username }) => {
           width: '100%', 
           position: 'relative',
           backgroundColor: '#1a1a1a', // Dark Input
-          borderRadius: '4rem',
+          borderRadius: isMobile ? '1.5rem' : '4rem',
           border: '1px solid rgba(255,255,255,0.08)',
-          padding: '0.5rem',
+          padding: isMobile ? '0.25rem' : '0.5rem',
           boxShadow: '0 10px 30px rgba(0,0,0,0.4)',
           alignItems: 'center'
         }}>
@@ -396,14 +403,16 @@ const ChatPanel = ({ workspaceId, username }) => {
                   bottom: '130%', 
                   left: '0', 
                   background: '#1f1f1f', 
-                  border: '1px solid rgba(255,255,255,0.1)', 
-                  borderRadius: '1rem', 
-                  padding: '0.5rem',
+                  padding: isMobile ? '1rem' : '1.5rem',
+                  maxWidth: isMobile ? '90%' : '80%',
+                  borderRadius: '1.5rem',
+                  boxShadow: '0 8px 30px rgba(0,0,0,0.3)',
+                  border: '1px solid rgba(255,255,255,0.05)',
+                  fontSize: isMobile ? '0.95rem' : '1rem',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '0.25rem',
                   minWidth: '220px',
-                  boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
                   zIndex: 10
                 }}>
                   <div style={{ fontSize: '0.7rem', color: '#888', fontWeight: '700', padding: '0.25rem 0.5rem 0.5rem', letterSpacing: '0.05em' }}>QUICK ACTIONS</div>
