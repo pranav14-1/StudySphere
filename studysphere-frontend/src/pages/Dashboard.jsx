@@ -202,7 +202,7 @@ const Dashboard = () => {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden', backgroundColor: '#0a0a0a', position: 'relative' }}>
+    <div style={{ display: 'flex', height: '100vh', width: '100%', overflow: 'hidden', backgroundColor: '#0a0a0a', position: 'relative' }}>
       {/* Mobile Overlay */}
       {isMobile && isSidebarOpen && (
         <div 
@@ -219,7 +219,7 @@ const Dashboard = () => {
 
       {/* Sidebar */}
       <div style={{ 
-        width: '280px', 
+        width: isMobile ? 'min(280px, 80vw)' : '280px', 
         backgroundColor: '#171717', 
         borderRight: '1px solid rgba(255,255,255,0.05)',
         display: 'flex',
@@ -228,22 +228,33 @@ const Dashboard = () => {
         flexShrink: 0,
         color: '#ececec',
         position: isMobile ? 'absolute' : 'relative',
-        left: isSidebarOpen ? 0 : '-280px',
+        left: isSidebarOpen ? 0 : (isMobile ? '-100%' : '-280px'),
         zIndex: 100,
-        transition: 'left 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
+        transition: 'left 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+        boxShadow: isMobile && isSidebarOpen ? '20px 0 50px rgba(0,0,0,0.5)' : 'none'
       }}>
         
         {/* Sidebar Header */}
         <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
-            <div style={{ 
-              width: '32px', height: '32px', borderRadius: '8px', 
-              background: 'var(--gradient-primary)', display: 'flex', 
-              alignItems: 'center', justifyContent: 'center', color: 'white' 
-            }}>
-              <Layout size={18} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div style={{ 
+                width: '32px', height: '32px', borderRadius: '8px', 
+                background: 'var(--gradient-primary)', display: 'flex', 
+                alignItems: 'center', justifyContent: 'center', color: 'white' 
+              }}>
+                <Layout size={18} />
+              </div>
+              <h2 style={{ fontSize: '1.25rem', margin: 0, fontWeight: '700', letterSpacing: '-0.02em' }}>StudySphere</h2>
             </div>
-            <h2 style={{ fontSize: '1.25rem', margin: 0, fontWeight: '700', letterSpacing: '-0.02em' }}>StudySphere</h2>
+            {isMobile && (
+              <button 
+                onClick={() => setIsSidebarOpen(false)}
+                style={{ backgroundColor: 'transparent', border: 'none', color: '#666', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
+            )}
           </div>
           
           <button 
@@ -404,9 +415,20 @@ const Dashboard = () => {
           }}>
             <button 
               onClick={() => setIsSidebarOpen(true)}
-              style={{ backgroundColor: 'transparent', border: 'none', color: 'white', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+              style={{ 
+                backgroundColor: 'rgba(255,255,255,0.03)', 
+                border: '1px solid rgba(255,255,255,0.05)', 
+                color: 'white', 
+                cursor: 'pointer', 
+                display: 'flex', 
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '40px',
+                height: '40px',
+                borderRadius: '10px'
+              }}
             >
-              <Menu size={24} />
+              <Menu size={20} />
             </button>
             <div style={{ fontWeight: '700', fontSize: '1.1rem', letterSpacing: '-0.02em', color: 'white' }}>
               {workspace?.title || 'StudySphere'}

@@ -265,8 +265,8 @@ const ChatPanel = ({ workspaceId, username }) => {
     }}>
       
       {/* Message History */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '2rem', paddingBottom: '120px', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ maxWidth: '850px', width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: isMobile ? '1rem' : '2rem', paddingBottom: '120px', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ maxWidth: '850px', width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: isMobile ? '1.5rem' : '2.5rem' }}>
           {messages.length === 0 ? (
             <div style={{ margin: 'auto', textAlign: 'center', color: '#888', marginTop: '20vh' }}>
               <div style={{ 
@@ -292,9 +292,9 @@ const ChatPanel = ({ workspaceId, username }) => {
                 <div style={{ 
                   backgroundColor: msg.isAI ? 'transparent' : 'rgba(30, 31, 46, 1)', // Dark Blue/Purple for User
                   color: '#e5e7eb',
-                  padding: msg.isAI ? '0' : '1rem 1.5rem',
+                  padding: msg.isAI ? '0' : (isMobile ? '0.75rem 1rem' : '1rem 1.5rem'),
                   borderRadius: msg.isAI ? '0' : '1.5rem',
-                  maxWidth: '85%',
+                  maxWidth: isMobile ? '95%' : '85%',
                   lineHeight: '1.7',
                   fontSize: '1rem',
                   position: 'relative'
