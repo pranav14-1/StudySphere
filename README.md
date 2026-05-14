@@ -17,6 +17,14 @@ StudySphere is a next-generation AI teaching assistant designed to actively mana
 
 ---
 
+## Key Features
+
+- **Agentic Retrieval:** Not just a chatbot—the AI autonomously decides when to search your documents vs. the web using zero-shot intent classification.
+- **Proactive Assistance:** An AI agent that functions as a Teaching Assistant, managing study workflows and helping synthesize complex topics from multiple sources.
+- **Semantic Intelligence:** Powered by `pgvector` and HNSW indexing for high-precision document recall and deep contextual understanding.
+
+---
+
 ## The Agentic Architecture
 
 Traditional RAG pipelines often suffer from hallucinations and poor retrieval. StudySphere solves this using a Plan-and-Execute cyclic directed graph:
