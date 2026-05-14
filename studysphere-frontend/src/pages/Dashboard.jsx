@@ -8,6 +8,7 @@ import { LogOut, Layout, Edit2, Trash2, Check, X, Menu } from 'lucide-react';
 import ChatPanel from '../components/ChatPanel';
 import FileUploadPanel from '../components/FileUploadPanel';
 import ActivityFeed from '../components/ActivityFeed';
+import './Dashboard.css';
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -202,37 +203,15 @@ const Dashboard = () => {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', width: '100%', overflow: 'hidden', backgroundColor: '#0a0a0a', position: 'relative' }}>
+    <div className="dashboard-container">
       {/* Mobile Overlay */}
-      {isMobile && isSidebarOpen && (
-        <div 
-          onClick={() => setIsSidebarOpen(false)}
-          style={{ 
-            position: 'absolute', 
-            top: 0, left: 0, right: 0, bottom: 0, 
-            backgroundColor: 'rgba(0,0,0,0.6)', 
-            zIndex: 90,
-            backdropFilter: 'blur(4px)'
-          }} 
-        />
-      )}
+      <div 
+        className={`mobile-overlay ${isSidebarOpen ? 'is-open' : ''}`}
+        onClick={() => setIsSidebarOpen(false)}
+      />
 
       {/* Sidebar */}
-      <div style={{ 
-        width: isMobile ? 'min(280px, 80vw)' : '280px', 
-        backgroundColor: '#171717', 
-        borderRight: '1px solid rgba(255,255,255,0.05)',
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        flexShrink: 0,
-        color: '#ececec',
-        position: isMobile ? 'absolute' : 'relative',
-        left: isSidebarOpen ? 0 : (isMobile ? '-100%' : '-280px'),
-        zIndex: 100,
-        transition: 'left 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
-        boxShadow: isMobile && isSidebarOpen ? '20px 0 50px rgba(0,0,0,0.5)' : 'none'
-      }}>
+      <div className={`sidebar ${isSidebarOpen ? 'is-open' : ''}`}>
         
         {/* Sidebar Header */}
         <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -247,14 +226,13 @@ const Dashboard = () => {
               </div>
               <h2 style={{ fontSize: '1.25rem', margin: 0, fontWeight: '700', letterSpacing: '-0.02em' }}>StudySphere</h2>
             </div>
-            {isMobile && (
-              <button 
-                onClick={() => setIsSidebarOpen(false)}
-                style={{ backgroundColor: 'transparent', border: 'none', color: '#666', cursor: 'pointer' }}
-              >
-                <X size={20} />
-              </button>
-            )}
+            <button 
+              className="show-on-mobile"
+              onClick={() => setIsSidebarOpen(false)}
+              style={{ backgroundColor: 'transparent', border: 'none', color: '#666', cursor: 'pointer' }}
+            >
+              <X size={20} />
+            </button>
           </div>
           
           <button 
@@ -400,41 +378,30 @@ const Dashboard = () => {
       </div>
 
       {/* Main Chat Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', position: 'relative', width: '100%' }}>
+      <div className="main-content">
         {/* Mobile Header */}
-        {isMobile && (
-          <div style={{ 
-            height: '64px', 
-            display: 'flex', 
-            alignItems: 'center', 
-            padding: '0 1.25rem', 
-            borderBottom: '1px solid rgba(255,255,255,0.05)',
-            backgroundColor: 'rgba(10,10,10,0.8)',
-            backdropFilter: 'blur(12px)',
-            gap: '1rem'
-          }}>
-            <button 
-              onClick={() => setIsSidebarOpen(true)}
-              style={{ 
-                backgroundColor: 'rgba(255,255,255,0.03)', 
-                border: '1px solid rgba(255,255,255,0.05)', 
-                color: 'white', 
-                cursor: 'pointer', 
-                display: 'flex', 
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: '40px',
-                height: '40px',
-                borderRadius: '10px'
-              }}
-            >
-              <Menu size={20} />
-            </button>
-            <div style={{ fontWeight: '700', fontSize: '1.1rem', letterSpacing: '-0.02em', color: 'white' }}>
-              {workspace?.title || 'StudySphere'}
-            </div>
+        <div className="mobile-header">
+          <button 
+            onClick={() => setIsSidebarOpen(true)}
+            style={{ 
+              backgroundColor: 'rgba(255,255,255,0.03)', 
+              border: '1px solid rgba(255,255,255,0.05)', 
+              color: 'white', 
+              cursor: 'pointer', 
+              display: 'flex', 
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '40px',
+              height: '40px',
+              borderRadius: '10px'
+            }}
+          >
+            <Menu size={20} />
+          </button>
+          <div style={{ fontWeight: '700', fontSize: '1.1rem', letterSpacing: '-0.02em', color: 'white' }}>
+            {workspace?.title || 'StudySphere'}
           </div>
-        )}
+        </div>
         {workspace ? <ChatPanel workspaceId={workspace.id} username={username} /> : <div style={{ margin: 'auto', color: '#a3a3a3' }}>Select a workspace to start</div>}
       </div>
 
