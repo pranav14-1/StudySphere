@@ -1,553 +1,561 @@
-from typing import TypedDict, Annotated, Sequence, List
-import operator
+"""Agentic RAG pipeline (LangGraph).
+
+    analyze ──► (semantic cache hit) ──────────────────────────────► END
+       │
+       ├─► casual ─────────────────────────────► generate ─► END
+       ├─► web_search ─────────────────────────► generate ─► END
+       └─► retrieve ─► grade ─┬─(relevant)─────► generate ─► guard ─┬─► END
+                 ▲            ├─(1st miss)─► rewrite                └─(unsupported, once)─► generate
+                 └────────────┘
+                              └─(2nd miss)─► web_search ─► generate
+
+* `analyze` makes ONE fast Groq call that both routes the question and rewrites follow-ups into a
+  standalone query, while the raw question is embedded in parallel.
+* Every step is async; DB work runs in worker threads, so one run never blocks other users.
+* Every event carries a `run_id`, so concurrent questions in a shared workspace never interleave.
+"""
+
 import asyncio
-from langgraph.graph import StateGraph, END
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
-from langchain_core.prompts import ChatPromptTemplate
-from core.config import settings
-from services.rag_service import retrieve_context
-from services.llm_service import llm_service
+import logging
+import re
+import uuid
+from typing import Any, TypedDict
+
+from langgraph.graph import END, StateGraph
+from sqlalchemy import delete, select
+
 from api.websockets import manager
-from sqlalchemy import select
-from models.semantic_cache import SemanticCache
+from core.config import settings
+from db.database import run_db
 from models.chat_message import ChatMessage
-from db.database import SessionLocal
+from models.semantic_cache import SemanticCache
+from schemas.chat import ChatMessageResponse
+from services import llm
+from services.rag_service import (
+    RetrievedChunk,
+    format_context,
+    overview_chunks,
+    search_chunks,
+    unique_sources,
+)
 
-# Define the State for our Advanced Agentic Workflow
-class AgentState(TypedDict):
-    messages: Annotated[Sequence[BaseMessage], operator.add]
-    user_query: str
+logger = logging.getLogger(__name__)
+
+AI_SENDER = "StudySphere AI"
+ROUTES = ("pdf_only", "web_search", "casual", "quiz", "flashcards", "study_plan", "explain_concept")
+TASK_ROUTES = {"quiz", "flashcards", "study_plan", "explain_concept"}
+MAX_GENERATIONS = 2  # first answer + at most one stricter retry if the guard flags it
+MAX_REWRITES = 1
+
+
+class AgentState(TypedDict, total=False):
     workspace_id: int
-    db_session: any
-    context: str
-    retry_count: int
-    is_context_relevant: str
-    hallucination_status: str  # "CLEAN", "HALLUCINATING", "UNSURE"
-    router_decision: str       # "pdf_only", "web_search", "casual", "quiz", "flashcards", "study_plan", "explain_concept"
-    task_type: str             # "general", "quiz", "flashcards", "study_plan", "explain_concept"
+    run_id: str
+    question: str
+    history: list[dict]  # [{"role": "user" | "model", "text": str}]
+    route: str
+    topic: str
+    search_query: str
+    query_vector: list[float] | None
+    chunks: list[RetrievedChunk]
+    web_context: str
+    used_web: bool
+    relevant: bool
+    rewrites: int
+    answer: str
+    gen_attempts: int
+    grounded: bool
+    cached: bool
+    sources: list[dict]
 
-# --- AGENT NODES (Async) ---
 
-async def router_node(state: AgentState):
-    """Uses Groq to classify the user query."""
-    user_query = state["user_query"]
-    print(f"Agent: [ROUTER] Classifying query: '{user_query}'")
-    
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": "Analyzing your question...",
-        "status": "ROUTING"
-    })
-    
-    fast_llm = llm_service.get_fast_llm()
-    
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are an intelligent router for a study assistant. Classify the user question into ONE of these categories:\n"
-                   "1. 'pdf_only' -> Default choice. General questions about academic topics, summaries, or finding info in uploaded study notes.\n"
-                   "2. 'web_search' -> STRICTLY ONLY IF the query clearly needs current information, latest news, or is obviously outside the document scope (e.g. contains words like 'latest', '2026', 'current', 'news', 'recent'). If in doubt, default to 'pdf_only'.\n"
-                   "3. 'casual' -> The user is just saying hello, thank you, or making small talk.\n"
-                   "4. 'quiz' -> The user explicitly asks to generate a quiz, questions, or MCQs.\n"
-                   "5. 'flashcards' -> The user explicitly asks for a quick revision, summary, or study guide.\n"
-                   "6. 'study_plan' -> The user explicitly asks to create a study plan or schedule.\n"
-                   "7. 'explain_concept' -> The user explicitly asks to explain a concept in multiple ways or styles (e.g. ELI5).\n"
-                   "Respond ONLY with one of the exact strings: pdf_only, web_search, casual, quiz, flashcards, study_plan, or explain_concept."),
-        ("human", "Query: {question}")
-    ])
-    
-    chain = prompt | fast_llm
-    response = await chain.ainvoke({"question": user_query})
-    decision = response.content.strip().lower()
-    
-    valid_decisions = ["pdf_only", "web_search", "casual", "quiz", "flashcards", "study_plan", "explain_concept"]
-    if decision not in valid_decisions:
-        decision = "pdf_only"
-        
-    task_mapping = {
-        "pdf_only": "general",
-        "web_search": "general",
-        "casual": "general",
-        "quiz": "quiz",
-        "flashcards": "flashcards",
-        "study_plan": "study_plan",
-        "explain_concept": "explain_concept"
-    }
-    task_type = task_mapping.get(decision, "general")
-        
-    print(f"Agent: [ROUTER] Decision: {decision}, Task Type: {task_type}")
-    return {"router_decision": decision, "task_type": task_type}
+# ---------------------------------------------------------------- events
 
-async def casual_node(state: AgentState):
-    """Handles casual greetings without retrieval, with streaming."""
-    print("Agent: [CASUAL] Responding to casual greeting...")
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": "Typing a response...",
-        "status": "CASUAL"
-    })
-    
-    client = llm_service.get_native_gemini_client()
-    user_query = state["user_query"]
-    
-    system_instruction = "You are 'StudySphere AI', a friendly university tutor. Respond warmly to greetings or casual remarks."
-    
-    response_stream = client.models.generate_content_stream(
-        model='gemini-flash-latest',
-        contents=user_query,
-        config={"system_instruction": system_instruction, "temperature": 0.5}
+
+async def _emit(state: AgentState, event: str, **data: Any) -> None:
+    await manager.broadcast(state["workspace_id"], {"event": event, "run_id": state["run_id"], **data})
+
+
+async def _step(state: AgentState, status: str, step: str) -> None:
+    await _emit(state, "agent_status", status=status, step=step)
+
+
+# ---------------------------------------------------------------- prompts
+
+ROUTER_SYSTEM = """You are the router for a study assistant. Students upload their notes (PDFs) and ask questions.
+Return a JSON object with exactly these keys:
+  "route": one of
+     "pdf_only"        - default; any academic question, explanation or lookup in their notes
+     "web_search"      - ONLY if the question clearly needs current/live information (news, "latest", prices, this year's events)
+     "casual"          - ONLY greetings, thanks or small talk that asks for no facts (e.g. "hi", "thanks!", "what can you do?").
+                         Any factual question, even about an app, product or system, is NOT casual: use "pdf_only"
+     "quiz"            - they ask for a quiz, practice questions or MCQs
+     "flashcards"      - they ask for quick revision, a summary sheet, key points or flashcards
+     "study_plan"      - they ask for a study plan, timetable or schedule
+     "explain_concept" - they ask to explain something in multiple ways / simply (ELI5)
+  "standalone_query": the latest question rewritten so it makes sense WITHOUT the conversation
+                      (resolve words like "it", "that", "more"); copy it unchanged if already standalone
+  "topic": the specific subject they mean, or "" if they mean all of their notes
+When unsure, use "pdf_only"."""
+
+GRADER_SYSTEM = """You judge whether retrieved study notes can answer a student's question.
+Reply YES if the notes contain information that directly answers it (definitions, facts, explanations of the asked term).
+Reply NO if the notes only touch related topics without answering it.
+Reply with one word: YES or NO."""
+
+REWRITE_SYSTEM = """A semantic search over a student's notes found nothing useful for their question.
+Rewrite the question as a short search query using different keywords, synonyms and the key technical terms.
+Return only the query."""
+
+GUARD_SYSTEM = """You verify an AI tutor's answer against the source notes it was given.
+Reply SUPPORTED if the factual claims in the answer are backed by the notes (paraphrasing and connecting sentences are fine).
+Reply UNSUPPORTED if the answer states specific facts that are not in the notes.
+Reply with one word."""
+
+CITATION_RULES = """
+Citation rules:
+- Notes are labelled "[Source: <file>, Page <n>]". After each point that uses them, cite exactly in that format, e.g. [Source: lecture1.pdf, Page 4].
+- Web results are labelled "WEB SEARCH RESULTS". Cite them as [Source: Web Search].
+- Prefer the student's notes; use web results only to fill gaps.
+- Never invent sources or page numbers."""
+
+TASK_PROMPTS = {
+    "quiz": "Create 5-10 high-quality questions (mostly multiple choice, a few short answer) from the notes. "
+    "List the questions first, then an **Answers** section with brief explanations.",
+    "flashcards": "Write a quick-revision sheet: the most important concepts, key terms in **bold**, "
+    "short bullet points and memorable one-liners. Optimise for fast review.",
+    "study_plan": "Create a structured, realistic study plan from the topics in the notes, "
+    "broken down by day or session with goals and a short self-check for each.",
+    "explain_concept": "Explain the concept in three labelled styles: **Detailed** (thorough, academic), "
+    "**ELI5** (simple analogy) and **Exam-oriented** (bullet points to memorise).",
+}
+
+STEP_MESSAGES = {
+    "quiz": "Writing your quiz",
+    "flashcards": "Building your revision sheet",
+    "study_plan": "Structuring your study plan",
+    "explain_concept": "Preparing a multi-style explanation",
+    "casual": "Typing",
+}
+
+
+def _system_prompt(route: str, *, has_notes: bool, has_web: bool, strict: bool) -> str:
+    base = "You are StudySphere AI, a friendly and precise university tutor. Format answers in clean Markdown."
+    if route == "casual":
+        return (
+            base
+            + " Reply warmly and briefly. If relevant, mention you can quiz them, summarise or explain their uploaded notes."
+            + " Never state facts, numbers or specifications here: if they asked something factual, say you'll look it"
+            + " up in their notes if they ask it as a question."
+        )
+    task = TASK_PROMPTS.get(route, "Answer the student's question using the provided material.")
+    task += " Get straight to the content: no greetings or filler openers."
+    parts = [base, task, CITATION_RULES]
+    if not has_notes and not has_web:
+        parts.append(
+            "No relevant material was found in the student's notes. Say so clearly in one sentence, "
+            "then give a short general answer explicitly labelled as general knowledge (no citations)."
+        )
+    if strict:
+        parts.append(
+            "IMPORTANT: Your previous draft included claims not supported by the notes. "
+            "Only state what the notes support; if something is missing, say it is not covered in the notes."
+        )
+    return "\n\n".join(parts)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()
+
+
+def _router_input(state: AgentState) -> str:
+    turns = state.get("history") or []
+    convo = "\n".join(f"{t['role']}: {t['text'][:300]}" for t in turns[-4:]) or "(none)"
+    return f"Conversation so far:\n{convo}\n\nLatest question: {state['question']}"
+
+
+def _swallow(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+# ---------------------------------------------------------------- DB helpers (run in threads)
+
+
+def _cache_lookup(db, workspace_id: int, vector: list[float]):
+    distance = SemanticCache.query_embedding.cosine_distance(vector)
+    return db.execute(
+        select(SemanticCache.ai_answer, SemanticCache.sources)
+        .where(SemanticCache.workspace_id == workspace_id)
+        .where(distance < settings.semantic_cache_max_distance)
+        .order_by(distance)
+        .limit(1)
+    ).first()
+
+
+def _cache_store(db, workspace_id: int, query: str, vector: list[float], answer: str, sources: list[dict]):
+    db.add(
+        SemanticCache(
+            workspace_id=workspace_id, query_text=query, query_embedding=vector, ai_answer=answer, sources=sources
+        )
     )
-    
-    full_response = ""
-    for chunk in response_stream:
-        if chunk.text:
-            full_response += chunk.text
-            await manager.broadcast_to_workspace(state["workspace_id"], {
-                "event": "stream_chunk",
-                "chunk": chunk.text
-            })
+    db.commit()
 
-    return {"messages": [AIMessage(content=full_response)]}
 
-async def retrieve_node(state: AgentState):
-    """Fetches relevant document chunks from pgvector."""
-    user_query = state["user_query"]
-    # If the last message is a refined query, use that instead
-    if isinstance(state["messages"][-1], HumanMessage) and state["messages"][-1].content != state["user_query"]:
-        search_query = state["messages"][-1].content
-    else:
-        search_query = user_query
-        
-    workspace_id = state["workspace_id"]
-    db = state["db_session"]
-    
-    print(f"Agent: [RETRIEVE] Searching for: '{search_query}' (Attempt {state.get('retry_count', 0) + 1})")
-    await manager.broadcast_to_workspace(workspace_id, {
-        "event": "agent_thinking",
-        "step": "Searching through your documents...",
-        "status": "RETRIEVING"
-    })
-    # Note: retrieve_context is currently synchronous, we keep it as is for stability
-    context_text = retrieve_context(db, workspace_id, search_query)
-    
-    return {"context": context_text}
+def clear_semantic_cache(db, workspace_id: int) -> None:
+    db.execute(delete(SemanticCache).where(SemanticCache.workspace_id == workspace_id))
+    db.commit()
 
-async def grade_documents_node(state: AgentState):
-    """Uses Groq to evaluate if the retrieved documents are relevant to the query."""
-    fast_llm = llm_service.get_fast_llm()
-    user_query = state["user_query"]
-    context = state.get("context", "")
 
-    if not context or context.strip() == "":
-        print("Agent: [GRADE] No context found.")
-        return {"is_context_relevant": "NO"}
+def _load_history(db, workspace_id: int, before_id: int) -> list[dict]:
+    rows = db.scalars(
+        select(ChatMessage)
+        .where(ChatMessage.workspace_id == workspace_id, ChatMessage.id < before_id)
+        .order_by(ChatMessage.id.desc())
+        .limit(settings.history_turns * 2)
+    ).all()
+    turns: list[dict] = []
+    for msg in reversed(rows):
+        role = "model" if msg.role == "ai" else "user"
+        text = msg.message if role == "model" else f"{msg.sender_name}: {msg.message}"
+        text = text[:1500]
+        if turns and turns[-1]["role"] == role:  # Gemini expects alternating roles
+            turns[-1]["text"] += "\n\n" + text
+        else:
+            turns.append({"role": role, "text": text})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    if turns and turns[-1]["role"] == "user":  # the current question is appended separately
+        turns.pop()
+    return turns
 
-    print("Agent: [GRADE] Evaluating relevance using Groq...")
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": "Evaluating retrieved information for relevance...",
-        "status": "GRADING"
-    })
-    
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are a highly critical grader assessing relevance of retrieved study notes to a student's question. \n"
-                   "CRITICAL RULE: If the student asks for a specific definition or fact (e.g., 'What is PyTorch?') and the notes DO NOT explicitly mention that specific term or provide its definition, you MUST grade it as 'NO'. \n"
-                   "Partial matches or related topics are NOT sufficient. \n"
-                   "Respond ONLY with one word: 'YES' or 'NO'."),
-        ("human", "Retrieved document: \n\n {context} \n\n User question: {question}")
-    ])
-    
-    chain = prompt | fast_llm
-    response = await chain.ainvoke({"context": context, "question": user_query})
-    grade = response.content.strip().upper()
-    
-    # Robustness check: only accept YES if it's the dominant word
-    is_relevant = "YES" if grade == "YES" or ( "YES" in grade and len(grade) < 10) else "NO"
-    print(f"Agent: [GRADE] Relevant? {is_relevant}")
-    
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": f"Thinking: Sources are {'sufficient' if is_relevant == 'YES' else 'incomplete'}... {'generating answer' if is_relevant == 'YES' else 'trying to find more info'}.",
-        "status": "GRADED"
-    })
-    
-    return {"is_context_relevant": is_relevant}
 
-async def rewrite_query_node(state: AgentState):
-    """Uses Groq to rewrite the query into a more optimized search string."""
-    print("Agent: [REWRITE] Refining query using Groq...")
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": f"Refining search query (Attempt {state.get('retry_count', 0) + 1})...",
-        "status": "REWRITING"
-    })
-    fast_llm = llm_service.get_fast_llm()
-    user_query = state["user_query"]
-    
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are a query rewriter that optimizes questions for semantic search. \n"
-                   "The previous search failed to find relevant information. \n"
-                   "Rewrite the user question to be more descriptive and use different keywords or synonyms. \n"
-                   "Return ONLY the rewritten question, no preamble."),
-        ("human", "Original question: {question}")
-    ])
-    
-    chain = prompt | fast_llm
-    response = await chain.ainvoke({"question": user_query})
-    new_query = response.content.strip()
-    
-    print(f"Agent: [REWRITE] New Query: {new_query}")
-    return {
-        "messages": [HumanMessage(content=new_query)], 
-        "retry_count": state.get("retry_count", 0) + 1
-    }
-
-async def generate_node(state: AgentState):
-    """Uses Gemini to generate the final grounded response, with streaming."""
-    print("Agent: [GENERATE] Creating final response using Gemini (Native SDK)...")
-    task_type = state.get("task_type", "general")
-    
-    step_msg = "Synthesizing final answer..."
-    if task_type == "quiz":
-        step_msg = "Generating your customized quiz..."
-    elif task_type == "flashcards":
-        step_msg = "Creating your quick revision guide..."
-    elif task_type == "study_plan":
-        step_msg = "Structuring your study plan..."
-    elif task_type == "explain_concept":
-        step_msg = "Formulating a multi-style explanation..."
-
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": step_msg,
-        "status": "GENERATING"
-    })
-    client = llm_service.get_native_gemini_client()
-    context = state.get("context", "")
-    user_query = state["user_query"]
-    
-    base_citation_rules = (
-        "Citation Rules:\n"
-        "1. If the context contains '[Source: filename, Page X]', treat it as the student's personal study notes. "
-        "Always cite these using the [Source: filename, Page X] format at the end of relevant points.\n"
-        "2. If the context starts with 'WEB SEARCH RESULTS', treat it as external knowledge. "
-        "Cite these as [Source: Web Search].\n"
-        "3. If both are present, prioritize the study notes but use the web results to fill in gaps.\n"
+def _save_ai_message(db, workspace_id: int, answer: str, sources: list[dict]) -> ChatMessage:
+    msg = ChatMessage(
+        workspace_id=workspace_id, user_id=None, sender_name=AI_SENDER, role="ai", message=answer, sources=sources
     )
+    db.add(msg)
+    db.commit()
+    db.refresh(msg)
+    return msg
 
-    if task_type == "quiz":
-        system_instruction = (
-            "You are 'StudySphere AI', an intelligent tutor. "
-            "Your task is to generate 5-10 high-quality MCQ or Short Answer questions based strictly on the provided context.\n"
-            "Format the output clearly, providing the questions first, and then the answers with explanations at the bottom.\n"
-            + base_citation_rules
-        )
-    elif task_type == "flashcards":
-        system_instruction = (
-            "You are 'StudySphere AI', an intelligent tutor. "
-            "Your task is to provide a 'Quick Revision' of the provided context. "
-            "Explain the main concepts in an easy and quick-to-remember manner, placing strong emphasis on the most important topics, key terms, and core ideas.\n"
-            "Use bullet points, bold text for key terms, and concise summaries so the student can review it rapidly.\n"
-            + base_citation_rules
-        )
-    elif task_type == "study_plan":
-        system_instruction = (
-            "You are 'StudySphere AI', an intelligent tutor. "
-            "Your task is to create a personalized, structured study schedule or plan based on the topics in the provided context.\n"
-            "Break it down logically by day, session, or topic.\n"
-            + base_citation_rules
-        )
-    elif task_type == "explain_concept":
-        system_instruction = (
-            "You are 'StudySphere AI', an intelligent tutor. "
-            "Your task is to explain the requested concept based on the provided context in three distinct styles:\n"
-            "1. **Detailed**: A thorough, academic explanation.\n"
-            "2. **ELI5 (Explain Like I'm 5)**: A very simple, easy-to-understand analogy.\n"
-            "3. **Exam-Oriented**: Key bullet points to memorize for a test.\n"
-            + base_citation_rules
-        )
-    else:
-        system_instruction = (
-            "You are 'StudySphere AI', an incredibly smart and helpful university tutor. "
-            "Your goal is to answer the student's question based on the provided context. \n\n"
-            + base_citation_rules +
-            "4. If the context is truly insufficient, explain that clearly."
-        )
-    
-    # Construct the final prompt text
-    full_prompt = f"Context: \n{context}\n\nQuestion: {user_query}"
-    
-    response_stream = client.models.generate_content_stream(
-        model='gemini-flash-latest',
-        contents=full_prompt,
-        config={
-            "system_instruction": system_instruction,
-            "temperature": 0.2
-        }
-    )
-    
-    full_response = ""
-    for chunk in response_stream:
-        if chunk.text:
-            full_response += chunk.text
-            await manager.broadcast_to_workspace(state["workspace_id"], {
-                "event": "stream_chunk",
-                "chunk": chunk.text
-            })
-            
-    return {"messages": [AIMessage(content=full_response)]}
 
-async def hallucination_guard_node(state: AgentState):
-    """Uses Groq to verify if the answer is strictly grounded in the context."""
-    print("Agent: [GUARD] Checking for hallucinations using Groq...")
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": "Verifying answer against source material...",
-        "status": "GUARDING"
-    })
-    fast_llm = llm_service.get_fast_llm()
-    context = state.get("context", "")
-    generation = state["messages"][-1].content
-    
-    # If AI already admitted it couldn't find info, skip check
-    if "couldn't find" in generation.lower() or "not mentioned" in generation.lower():
-        return {"hallucination_status": "CLEAN"}
+# ---------------------------------------------------------------- nodes
 
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are a judge checking if an AI's answer is grounded in the provided context. \n"
-                   "If the answer contains information NOT present in the context, mark it as 'HALLUCINATING'. \n"
-                   "Otherwise, mark it as 'CLEAN'. Respond ONLY with one word."),
-        ("human", "Context: \n{context}\n\nAI Answer: {generation}")
-    ])
-    
-    chain = prompt | fast_llm
-    response = await chain.ainvoke({"context": context, "generation": generation})
-    status = response.content.strip().upper()
-    
-    final_status = "HALLUCINATING" if "HALLUCINATING" in status else "CLEAN"
-    print(f"Agent: [GUARD] Status: {final_status}")
-    
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": f"Accuracy check: {final_status}... Finalizing.",
-        "status": "GUARDED"
-    })
-    
-    return {"hallucination_status": final_status}
 
-async def web_search_node(state: AgentState):
-    """Fallback to web search if documents are insufficient."""
-    print("Agent: [SEARCH] Fallback to web search...")
-    await manager.broadcast_to_workspace(state["workspace_id"], {
-        "event": "agent_thinking",
-        "step": "Documents insufficient. Searching the web for answers...",
-        "status": "SEARCHING"
-    })
-    
-    user_query = state["user_query"]
-    workspace_id = state["workspace_id"]
-    db = state["db_session"]
-    
-    # Bridge with existing DB context
+async def analyze_node(state: AgentState) -> dict:
+    await _step(state, "ROUTING", "Understanding your question")
+    question = state["question"]
+
+    # Embed the raw question while the router thinks; most questions are already standalone.
+    embed_task = asyncio.create_task(llm.embed_query(question))
+    embed_task.add_done_callback(_swallow)
+
     try:
-        db_context = retrieve_context(db, workspace_id, user_query)
-    except Exception as e:
-        print(f"Agent: [SEARCH] Error retrieving db context: {e}")
-        db_context = "No personal study notes could be retrieved."
-        
-    web_context = ""
-    web_failed = False
-    
+        decision = await llm.fast_json(ROUTER_SYSTEM, _router_input(state))
+    except llm.AIConfigError:
+        raise
+    except Exception:
+        logger.warning("Router failed; defaulting to pdf_only", exc_info=True)
+        decision = {}
+
+    route = decision.get("route") if decision.get("route") in ROUTES else "pdf_only"
+    if route == "web_search" and not settings.web_search_enabled:
+        route = "pdf_only"
+    topic = str(decision.get("topic") or "").strip()[:200]
+    standalone = question
+    if state.get("history"):
+        standalone = str(decision.get("standalone_query") or question).strip()[:1000] or question
+
+    if route == "casual":
+        embed_task.cancel()
+        return {"route": route, "topic": "", "search_query": standalone, "query_vector": None}
+
+    search_query = topic if route in TASK_ROUTES and topic else standalone
+    if _norm(search_query) == _norm(question):
+        vector = await embed_task
+    else:
+        embed_task.cancel()
+        vector = await llm.embed_query(search_query)
+
+    update = {"route": route, "topic": topic, "search_query": search_query, "query_vector": vector}
+
+    # Only plain Q&A is cached: quizzes/plans should be fresh, web answers go stale.
+    if route == "pdf_only":
+        hit = await run_db(_cache_lookup, state["workspace_id"], vector)
+        if hit:
+            logger.info("Semantic cache hit")
+            update.update(cached=True, answer=hit[0], sources=hit[1] or [], grounded=True)
+    return update
+
+
+async def retrieve_node(state: AgentState) -> dict:
+    await _step(state, "RETRIEVING", "Searching your documents")
+    route = state["route"]
+    ws = state["workspace_id"]
+    if route in TASK_ROUTES and not state.get("topic"):
+        chunks = await run_db(overview_chunks, ws, limit=settings.task_top_k)
+    else:
+        top_k = settings.task_top_k if route in TASK_ROUTES else settings.retrieval_top_k
+        chunks = await run_db(
+            search_chunks,
+            ws,
+            state["query_vector"],
+            top_k=top_k,
+            max_distance=settings.retrieval_max_distance,
+        )
+    logger.info("Retrieved %d chunks (route=%s)", len(chunks), route)
+    return {"chunks": chunks}
+
+
+async def grade_node(state: AgentState) -> dict:
+    chunks = state.get("chunks") or []
+    if not chunks:
+        return {"relevant": False}
+    if state["route"] in TASK_ROUTES:
+        return {"relevant": True}  # whole-document tasks don't need a relevance check
+
+    await _step(state, "GRADING", "Checking the sources are relevant")
     try:
+        verdict = await llm.fast_complete(
+            GRADER_SYSTEM,
+            f"Question: {state['search_query']}\n\nRetrieved notes:\n{format_context(chunks)[:12000]}",
+            max_tokens=8,
+        )
+        relevant = verdict.strip().upper().startswith("YES")
+    except Exception:
+        logger.warning("Grader failed; trusting vector similarity", exc_info=True)
+        relevant = True
+    return {"relevant": relevant}
+
+
+async def rewrite_node(state: AgentState) -> dict:
+    await _step(state, "REWRITING", "Refining the search")
+    new_query = await llm.fast_complete(REWRITE_SYSTEM, state["search_query"], max_tokens=96)
+    new_query = new_query.strip().strip('"')[:500] or state["search_query"]
+    vector = await llm.embed_query(new_query)
+    return {"search_query": new_query, "query_vector": vector, "rewrites": state.get("rewrites", 0) + 1}
+
+
+def _ddg_search(query: str) -> list[dict]:
+    try:
+        from ddgs import DDGS  # renamed package
+    except ImportError:
         from duckduckgo_search import DDGS
-        with DDGS() as ddgs:
-            results = list(ddgs.text(user_query, max_results=3))
-            if results:
-                search_result = "\n".join([f"- {r['title']}: {r['body']}" for r in results])
-                print(f"Agent: [SEARCH] Found {len(results)} results via DuckDuckGo.")
-                web_context = f"WEB SEARCH RESULTS: \n{search_result}"
-            else:
-                raise Exception("No results found via DuckDuckGo")
-    except Exception as e:
-        print(f"Agent: [SEARCH] DuckDuckGo error: {e}. Trying Wikipedia fallback...")
+    with DDGS() as ddgs:
+        return list(ddgs.text(query, max_results=4))
+
+
+async def web_search_node(state: AgentState) -> dict:
+    await _step(state, "SEARCHING", "Searching the web")
+    query = state["search_query"]
+    update: dict = {"used_web": True}
+
+    async def _docs():
+        if state.get("chunks") or not state.get("query_vector"):
+            return state.get("chunks") or []
+        return await run_db(
+            search_chunks,
+            state["workspace_id"],
+            state["query_vector"],
+            top_k=settings.retrieval_top_k,
+            max_distance=settings.retrieval_max_distance,
+        )
+
+    async def _web():
         try:
-            import wikipedia
-            # Use top 2 sentences from the best matching Wikipedia page
-            wiki_summary = wikipedia.summary(user_query, sentences=3, auto_suggest=True)
-            print(f"Agent: [SEARCH] Found results via Wikipedia.")
-            web_context = f"WEB SEARCH RESULTS: \n- Wikipedia Summary: {wiki_summary}"
-        except Exception as fallback_e:
-            print(f"Agent: [SEARCH] Wikipedia fallback error: {fallback_e}")
-            web_failed = True
+            return await asyncio.wait_for(asyncio.to_thread(_ddg_search, query), timeout=10)
+        except Exception:
+            logger.warning("Web search failed", exc_info=True)
+            return []
 
-    if web_failed:
-        # Silently fail, do not append a system note or tell the user it failed.
-        web_context = ""
-        
-    combined_context = f"{db_context}\n\n{web_context}".strip()
-    return {"context": combined_context}
+    chunks, results = await asyncio.gather(_docs(), _web())
+    update["chunks"] = chunks
+    if results:
+        lines = [f"- {r.get('title', '')}: {r.get('body', '')}" for r in results]
+        update["web_context"] = "WEB SEARCH RESULTS:\n" + "\n".join(lines)
+    return update
 
-# --- ROUTING LOGIC ---
 
-def route_after_router(state: AgentState):
-    """Routes query based on Groq classification."""
-    decision = state.get("router_decision", "pdf_only")
-    if decision == "casual":
-        return "casual"
-    elif decision == "web_search":
-        return "search"
+async def generate_node(state: AgentState) -> dict:
+    attempt = state.get("gen_attempts", 0)
+    route = state["route"]
+    chunks = state.get("chunks") or []
+    web_context = state.get("web_context", "")
+
+    if attempt:
+        await _emit(state, "stream_reset")
+        await _step(state, "GENERATING", "Double-checking against your notes")
     else:
-        return "retrieve"
+        await _step(state, "GENERATING", STEP_MESSAGES.get(route, "Writing the answer"))
 
-def route_after_grading(state: AgentState):
-    """Decides whether to generate, rewrite, or search."""
-    if state["is_context_relevant"] == "YES":
+    system = _system_prompt(route, has_notes=bool(chunks), has_web=bool(web_context), strict=attempt > 0)
+    if route == "casual":
+        prompt = state["question"]
+    else:
+        notes = format_context(chunks) if chunks else "(no relevant notes found)"
+        prompt = f"STUDY NOTES:\n{notes}\n\n{web_context}\n\nQUESTION: {state['question']}".strip()
+
+    contents = [*(state.get("history") or []), {"role": "user", "text": prompt}]
+    parts: list[str] = []
+    async for piece in llm.stream_generate(system, contents, temperature=0.0 if attempt else 0.3):
+        parts.append(piece)
+        await _emit(state, "stream_chunk", chunk=piece)
+
+    sources = unique_sources(chunks)
+    if web_context:
+        sources.append({"filename": "Web Search", "page": None})
+    return {"answer": "".join(parts).strip(), "gen_attempts": attempt + 1, "sources": sources}
+
+
+async def guard_node(state: AgentState) -> dict:
+    answer = state.get("answer", "")
+    if not answer or "not covered in" in answer.lower() or "couldn't find" in answer.lower():
+        return {"grounded": True}
+    await _step(state, "GUARDING", "Verifying the answer against your notes")
+    try:
+        verdict = await llm.fast_complete(
+            GUARD_SYSTEM,
+            f"NOTES:\n{format_context(state['chunks'])[:12000]}\n\nANSWER:\n{answer[:6000]}",
+            max_tokens=8,
+        )
+        grounded = not verdict.strip().upper().startswith("UNSUPPORTED")
+    except Exception:
+        logger.warning("Guard failed; accepting answer", exc_info=True)
+        grounded = True
+    return {"grounded": grounded}
+
+
+# ---------------------------------------------------------------- routing
+
+
+def route_after_analyze(state: AgentState) -> str:
+    if state.get("cached"):
+        return "end"
+    route = state["route"]
+    if route == "casual":
         return "generate"
-    
-    # If we already tried once and it's still NO, go to web search immediately
-    if state.get("retry_count", 0) >= 1:
-        return "search"
-        
-    return "rewrite"
+    if route == "web_search":
+        return "web_search"
+    return "retrieve"
 
-def route_after_generation(state: AgentState):
-    """Decides whether to verify the answer or just end."""
-    # We skip check if context was empty or from web to avoid confusion
-    context = state.get("context", "")
-    if not context or context.strip() == "" or "WEB SEARCH RESULTS" in context:
+
+def route_after_grade(state: AgentState) -> str:
+    if state.get("relevant"):
+        return "generate"
+    if state.get("rewrites", 0) < MAX_REWRITES:
+        return "rewrite"
+    if settings.web_search_enabled:
+        return "web_search"
+    return "generate"
+
+
+def route_after_generate(state: AgentState) -> str:
+    # Only grounded Q&A over notes is verified; tasks, chit-chat and web answers are not.
+    if state["route"] != "pdf_only" or not state.get("chunks") or state.get("used_web"):
         return "end"
     return "guard"
 
-def route_after_guard(state: AgentState):
-    """Retries generation if hallucination was detected."""
-    if state["hallucination_status"] == "HALLUCINATING" and state.get("retry_count", 0) < 3:
-        print("Agent: [GUARD] Hallucination detected! Retrying generation...")
+
+def route_after_guard(state: AgentState) -> str:
+    if not state.get("grounded", True) and state.get("gen_attempts", 0) < MAX_GENERATIONS:
         return "generate"
     return "end"
 
-# --- BUILD THE GRAPH ---
 
-workflow = StateGraph(AgentState)
+def build_graph():
+    g = StateGraph(AgentState)
+    g.add_node("analyze", analyze_node)
+    g.add_node("retrieve", retrieve_node)
+    g.add_node("grade", grade_node)
+    g.add_node("rewrite", rewrite_node)
+    g.add_node("web_search", web_search_node)
+    g.add_node("generate", generate_node)
+    g.add_node("guard", guard_node)
 
-workflow.add_node("router", router_node)
-workflow.add_node("casual", casual_node)
-workflow.add_node("retrieve", retrieve_node)
-workflow.add_node("grade", grade_documents_node)
-workflow.add_node("rewrite", rewrite_query_node)
-workflow.add_node("search", web_search_node)
-workflow.add_node("generate", generate_node)
-workflow.add_node("guard", hallucination_guard_node)
+    g.set_entry_point("analyze")
+    g.add_conditional_edges(
+        "analyze",
+        route_after_analyze,
+        {"end": END, "generate": "generate", "web_search": "web_search", "retrieve": "retrieve"},
+    )
+    g.add_edge("retrieve", "grade")
+    g.add_conditional_edges(
+        "grade", route_after_grade, {"generate": "generate", "rewrite": "rewrite", "web_search": "web_search"}
+    )
+    g.add_edge("rewrite", "retrieve")
+    g.add_edge("web_search", "generate")
+    g.add_conditional_edges("generate", route_after_generate, {"guard": "guard", "end": END})
+    g.add_conditional_edges("guard", route_after_guard, {"generate": "generate", "end": END})
+    return g.compile()
 
-workflow.set_entry_point("router")
-workflow.add_conditional_edges("router", route_after_router, {
-    "retrieve": "retrieve",
-    "search": "search",
-    "casual": "casual"
-})
-workflow.add_edge("casual", END)
-workflow.add_edge("retrieve", "grade")
-workflow.add_conditional_edges("grade", route_after_grading, {
-    "generate": "generate",
-    "rewrite": "rewrite",
-    "search": "search"
-})
-workflow.add_edge("rewrite", "retrieve")
-workflow.add_edge("search", "generate")
-workflow.add_conditional_edges("generate", route_after_generation, {
-    "guard": "guard",
-    "end": END
-})
-workflow.add_conditional_edges("guard", route_after_guard, {
-    "generate": "generate",
-    "end": END
-})
 
-# Compile the agent
-study_agent = workflow.compile()
+study_agent = build_graph()
 
-# --- EXTERNAL API WRAPPER ---
 
-async def run_study_agent(workspace_id: int, user_message: str) -> str:
-    """Entry point for the API to trigger the autonomous workflow."""
-    api_key = settings.gemini_api_key
-    query_vector = None
-    
-    # Note: DB session management stays synchronous for now to avoid breaking existing models/repos
-    with SessionLocal() as db:
-        # 1. SEMANTIC CACHE CHECK
-        if api_key and api_key != "dummy_key":
-            client = llm_service.get_native_gemini_client()
-            try:
-                # Embed query
-                embed_response = client.models.embed_content(
-                    model="gemini-embedding-2",
-                    contents=user_message,
-                    config={"task_type": "RETRIEVAL_QUERY", "output_dimensionality": 768}
-                )
-                query_vector = embed_response.embeddings[0].values
-                
-                # Cache lookup
-                stmt = (
-                    select(SemanticCache)
-                    .where(SemanticCache.workspace_id == workspace_id)
-                    .where(SemanticCache.query_embedding.cosine_distance(query_vector) < 0.01)
-                    .order_by(SemanticCache.query_embedding.cosine_distance(query_vector))
-                    .limit(1)
-                )
-                cached_result = db.scalar(stmt)
-                if cached_result:
-                    print("Agent: SEMANTIC CACHE HIT!")
-                    return cached_result.ai_answer
-            except Exception as e:
-                print(f"Cache Error: {e}")
+# ---------------------------------------------------------------- runner
 
-        # 2. CONVERSATIONAL MEMORY
-        history_stmt = (
-            select(ChatMessage)
-            .where(ChatMessage.workspace_id == workspace_id)
-            .order_by(ChatMessage.created_at.desc())
-            .limit(10)
-        )
-        history_records = db.scalars(history_stmt).all()
-        history_records.reverse()
-        
-        messages = []
-        for msg in history_records:
-            if msg.role == "user":
-                messages.append(HumanMessage(content=msg.message))
-            elif msg.role == "ai":
-                messages.append(AIMessage(content=msg.message))
-                
-        if not messages or messages[-1].content != user_message:
-            messages.append(HumanMessage(content=user_message))
+_semaphore = asyncio.Semaphore(settings.max_concurrent_agent_runs)
+_running: set[asyncio.Task] = set()
 
-        initial_state = {
-            "messages": messages,
-            "user_query": user_message,
-            "workspace_id": workspace_id,
-            "db_session": db,
-            "context": "",
-            "retry_count": 0,
-            "is_context_relevant": "NO",
-            "hallucination_status": "CLEAN",
-            "router_decision": "",
-            "task_type": "general"
-        }
-        
-        # 3. RUN LANGGRAPH (ASYNC)
-        final_state = await study_agent.ainvoke(initial_state)
-        final_ai_message = final_state["messages"][-1].content
-        
-        # 4. SAVE TO SEMANTIC CACHE
-        if query_vector is not None:
-            try:
-                new_cache = SemanticCache(
-                    workspace_id=workspace_id,
-                    query_text=user_message,
-                    query_embedding=query_vector,
-                    ai_answer=final_ai_message
-                )
-                db.add(new_cache)
-                db.commit()
-            except Exception as e:
-                print(f"Save Cache Error: {e}")
-            
-        return final_ai_message
+
+def _friendly_error(exc: BaseException) -> str:
+    if isinstance(exc, llm.AIConfigError):
+        return "The AI service isn't configured on the server yet."
+    if llm.is_retryable_error(exc):
+        return "The AI is getting a lot of requests right now. Please wait a few seconds and try again."
+    return "Something went wrong while answering. Please try again."
+
+
+async def run_agent(workspace_id: int, run_id: str, question: str, user_message_id: int) -> None:
+    base: AgentState = {"workspace_id": workspace_id, "run_id": run_id}
+    try:
+        async with _semaphore:
+            history = await run_db(_load_history, workspace_id, user_message_id)
+            final: AgentState = await study_agent.ainvoke(
+                {
+                    **base,
+                    "question": question,
+                    "history": history,
+                    "rewrites": 0,
+                    "gen_attempts": 0,
+                    "chunks": [],
+                    "web_context": "",
+                },
+                config={"recursion_limit": 20},
+            )
+            answer = final.get("answer") or "Sorry, I couldn't come up with an answer. Please rephrase and try again."
+            sources = final.get("sources") or []
+            msg = await run_db(_save_ai_message, workspace_id, answer, sources)
+
+            grounded = final.get("grounded", True)
+            if (
+                final.get("route") == "pdf_only"
+                and not final.get("cached")
+                and not final.get("used_web")
+                and grounded
+                and final.get("chunks")
+                and final.get("query_vector")
+            ):
+                await run_db(_cache_store, workspace_id, final["search_query"], final["query_vector"], answer, sources)
+
+            await _emit(
+                base,
+                "message_complete",
+                message=ChatMessageResponse.model_validate(msg).model_dump(mode="json"),
+                cached=bool(final.get("cached")),
+                grounded=grounded,
+                used_web=bool(final.get("used_web")),
+            )
+    except Exception as exc:
+        logger.exception("Agent run %s failed", run_id)
+        await _emit(base, "agent_error", detail=_friendly_error(exc))
+
+
+def start_agent_run(workspace_id: int, question: str, user_message_id: int) -> str:
+    """Schedules a run in the background and returns its id immediately."""
+    run_id = uuid.uuid4().hex
+    task = asyncio.create_task(run_agent(workspace_id, run_id, question, user_message_id))
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+    return run_id

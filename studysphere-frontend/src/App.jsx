@@ -1,30 +1,79 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthProvider, useAuth } from './lib/auth';
+import { ToastProvider } from './lib/toast';
+import ErrorBoundary from './components/ui/ErrorBoundary';
+import { WorkspacesProvider } from './lib/workspaces';
+import AuthPage from './pages/AuthPage';
+import AppShell from './pages/AppShell';
+import HomeRedirect from './pages/HomeRedirect';
+import JoinPage from './pages/JoinPage';
 
-// A simple PrivateRoute wrapper
-const PrivateRoute = ({ children }) => {
-  const token = localStorage.getItem('token');
-  return token ? children : <Navigate to="/" />;
-};
+// The chat stack (markdown, realtime) is only downloaded once the user is signed in.
+const WorkspaceView = lazy(() => import('./pages/WorkspaceView'));
 
-function App() {
+const PageSpinner = () => (
+  <div className="center-state">
+    <span className="spinner" aria-label="Loading" />
+  </div>
+);
+
+function RequireAuth({ children }) {
+  const { isAuthenticated } = useAuth();
+  const location = useLocation();
+  if (!isAuthenticated) {
+    const next = location.pathname === '/' ? '' : `?next=${encodeURIComponent(location.pathname)}`;
+    return <Navigate to={`/login${next}`} replace />;
+  }
+  return children;
+}
+
+function CrashScreen() {
   return (
-    <Router>
-      <Routes>
-        <Route path="/" element={<Login />} />
-        <Route 
-          path="/dashboard" 
-          element={
-            <PrivateRoute>
-              <Dashboard />
-            </PrivateRoute>
-          } 
-        />
-      </Routes>
-    </Router>
+    <div className="center-state">
+      <h1 className="center-state__title">Something went wrong</h1>
+      <p className="muted">An unexpected error occurred. Reloading usually fixes it.</p>
+      <button className="btn btn--primary" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+    </div>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <ErrorBoundary fallback={<CrashScreen />}>
+    <BrowserRouter>
+      <ToastProvider>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<AuthPage key="login" mode="login" />} />
+            <Route path="/register" element={<AuthPage key="register" mode="register" />} />
+            <Route
+              element={
+                <RequireAuth>
+                  <WorkspacesProvider>
+                    <AppShell />
+                  </WorkspacesProvider>
+                </RequireAuth>
+              }
+            >
+              <Route path="/" element={<HomeRedirect />} />
+              <Route
+                path="/w/:workspaceId"
+                element={
+                  <Suspense fallback={<PageSpinner />}>
+                    <WorkspaceView />
+                  </Suspense>
+                }
+              />
+              <Route path="/join/:code" element={<JoinPage />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </AuthProvider>
+      </ToastProvider>
+    </BrowserRouter>
+    </ErrorBoundary>
+  );
+}

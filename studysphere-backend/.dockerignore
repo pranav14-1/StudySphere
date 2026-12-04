@@ -45,3 +45,10 @@ htmlcov/
 # Database files
 *.db
 *.sqlite3
+
+# Runtime data and local tooling
+uploads/
+local/
+evaluation/results/
+tests/
+.ruff_cache/

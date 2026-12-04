@@ -1,0 +1,8 @@
+# Only needed to run evaluation/ragas_eval.py.
+# The judge reaches Groq through its OpenAI-compatible API (langchain-groq and langchain-google-genai
+# pin SDK versions that conflict with requirements.txt).
+-r requirements.txt
+ragas==0.4.4
+datasets==5.2.0
+pandas
+langchain-openai==1.7.4

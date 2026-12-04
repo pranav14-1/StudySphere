@@ -1,11 +1,8 @@
-from sqlalchemy import Column, Integer, String, Enum
+from sqlalchemy import Column, Integer, String
 from sqlalchemy.orm import relationship
-import enum
+
 from db.database import Base
 
-class RoleEnum(str, enum.Enum):
-    admin = "admin"
-    member = "member"
 
 class User(Base):
     __tablename__ = "users"
@@ -15,6 +12,5 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
 
-    # Relationships
     workspaces_owned = relationship("Workspace", back_populates="owner")
     workspace_memberships = relationship("WorkspaceMember", back_populates="user")

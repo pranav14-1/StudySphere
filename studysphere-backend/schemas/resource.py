@@ -1,17 +1,18 @@
-from pydantic import BaseModel
-from typing import Optional
 from datetime import datetime
 
-class ResourceBase(BaseModel):
-    filename: str
-    content_type: Optional[str] = None
-    tags: Optional[str] = None
+from pydantic import BaseModel, ConfigDict
 
-class ResourceResponse(ResourceBase):
+
+class ResourceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     workspace_id: int
+    filename: str
+    content_type: str | None = None
     status: str
-    uploaded_at: datetime
-    
-    class Config:
-        from_attributes = True
+    size_bytes: int | None = None
+    chunk_count: int = 0
+    error: str | None = None
+    uploaded_by: int | None = None
+    uploaded_at: datetime | None = None

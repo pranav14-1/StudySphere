@@ -1,31 +1,75 @@
-from fastapi import WebSocket
-from typing import Dict, List
+import asyncio
 import json
+import logging
+from collections import defaultdict
+
+from fastapi import WebSocket
+
+logger = logging.getLogger(__name__)
+
+SEND_TIMEOUT_SECONDS = 5
+
 
 class ConnectionManager:
-    def __init__(self):
-        # Maps workspace_id -> list of active WebSocket connections
-        self.active_connections: Dict[int, List[WebSocket]] = {}
+    """Tracks live sockets per workspace and fans events out concurrently.
 
-    async def connect(self, websocket: WebSocket, workspace_id: int):
-        await websocket.accept()
-        if workspace_id not in self.active_connections:
-            self.active_connections[workspace_id] = []
-        self.active_connections[workspace_id].append(websocket)
+    Single-process only: to run several API workers, back this with Redis pub/sub.
+    """
 
-    def disconnect(self, websocket: WebSocket, workspace_id: int):
-        if workspace_id in self.active_connections:
-            self.active_connections[workspace_id].remove(websocket)
-            if not self.active_connections[workspace_id]:
-                del self.active_connections[workspace_id]
+    def __init__(self) -> None:
+        self._connections: dict[int, set[WebSocket]] = defaultdict(set)
+        self._users: dict[WebSocket, int] = {}
 
-    async def broadcast_to_workspace(self, workspace_id: int, message: dict):
-        if workspace_id in self.active_connections:
-            json_message = json.dumps(message)
-            for connection in self.active_connections[workspace_id]:
-                try:
-                    await connection.send_text(json_message)
-                except Exception as e:
-                    print(f"WebSocket error: {e}")
+    def register(self, websocket: WebSocket, workspace_id: int, user_id: int | None = None) -> None:
+        self._connections[workspace_id].add(websocket)
+        if user_id is not None:
+            self._users[websocket] = user_id
+
+    def disconnect(self, websocket: WebSocket, workspace_id: int) -> None:
+        conns = self._connections.get(workspace_id)
+        if conns is None:
+            return
+        conns.discard(websocket)
+        self._users.pop(websocket, None)
+        if not conns:
+            self._connections.pop(workspace_id, None)
+
+    def connection_count(self, workspace_id: int) -> int:
+        return len(self._connections.get(workspace_id, ()))
+
+    async def broadcast(self, workspace_id: int, message: dict) -> None:
+        conns = list(self._connections.get(workspace_id, ()))
+        if not conns:
+            return
+        payload = json.dumps(message, default=str)
+
+        async def _send(ws: WebSocket) -> None:
+            try:
+                await asyncio.wait_for(ws.send_text(payload), timeout=SEND_TIMEOUT_SECONDS)
+            except Exception:  # slow or dead client: drop it rather than stall everyone
+                self.disconnect(ws, workspace_id)
+
+        await asyncio.gather(*(_send(ws) for ws in conns))
+
+    # Backwards-compatible name used across services.
+    broadcast_to_workspace = broadcast
+
+    async def close_user(self, workspace_id: int, user_id: int, code: int = 4403) -> None:
+        """Disconnects a user who lost access (removed or left)."""
+        for ws in [w for w in self._connections.get(workspace_id, ()) if self._users.get(w) == user_id]:
+            self.disconnect(ws, workspace_id)
+            try:
+                await ws.close(code=code)
+            except Exception:
+                logger.debug("socket already closed")
+
+    async def close_workspace(self, workspace_id: int, code: int = 4404) -> None:
+        for ws in list(self._connections.pop(workspace_id, ())):
+            self._users.pop(ws, None)
+            try:
+                await ws.close(code=code)
+            except Exception:
+                logger.debug("socket already closed")
+
 
 manager = ConnectionManager()

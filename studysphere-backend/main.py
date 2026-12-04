@@ -1,68 +1,118 @@
-from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect
+import logging
+import time
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from api.endpoints import auth, workspace, chat
-from api.dependencies import get_current_user
-from models.user import User
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
+from sqlalchemy import text
+
+from api.endpoints import auth, chat, documents, realtime, workspace
+from core.config import settings
+from core.logging import request_id_ctx, setup_logging
 from core.rate_limit import limiter
-from db.database import engine, Base
-Base.metadata.create_all(bind=engine)
+from db.database import run_db
+from services.ingestion import ingestion_queue
+
+setup_logging(settings.log_level)
+logger = logging.getLogger("studysphere")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await ingestion_queue.start(settings.ingestion_workers)
+    logger.info("StudySphere API started (env=%s)", settings.environment)
+    yield
+    await ingestion_queue.stop()
 
 
 app = FastAPI(
     title="StudySphere API",
-    description="Agentic Collaborative Study Platform",
-    version="1.0.0"
+    description="Agentic collaborative study platform",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Initialize Rate Limiter
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# Set up CORS for frontend integration
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Something went wrong on our side.", "request_id": request_id_ctx.get()},
+    )
+
+
+UPLOAD_LIMIT_BYTES = (settings.upload_max_mb + 1) * 1024 * 1024
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    token = request_id_ctx.set(rid)
+    try:
+        # Reject oversized uploads before the multipart body is read.
+        length = request.headers.get("content-length")
+        if request.method == "POST" and length and length.isdigit() and int(length) > UPLOAD_LIMIT_BYTES:
+            return JSONResponse(status_code=413, content={"detail": f"File is larger than {settings.upload_max_mb} MB"})
+        start = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        response.headers["X-Request-ID"] = rid
+        if request.url.path not in ("/health", "/health/ready"):
+            logger.info("%s %s -> %s (%.0f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+        return response
+    finally:
+        request_id_ctx.reset(token)
+
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # For development. In prod, lock this down.
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex,
+    allow_credentials=False,  # auth uses bearer tokens, not cookies
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
 
-# Add Rate Limiting Middleware
-app.add_middleware(SlowAPIMiddleware)
-
-# Include Routers
 app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 app.include_router(workspace.router, prefix="/workspaces", tags=["Workspaces"])
-app.include_router(chat.router, prefix="/workspaces", tags=["Agent Chatbot"])
+app.include_router(documents.router, prefix="/workspaces", tags=["Documents"])
+app.include_router(chat.router, prefix="/workspaces", tags=["Chat"])
+app.include_router(realtime.router, tags=["Realtime"])
 
-from api.websockets import manager
 
-@app.websocket("/ws/{workspace_id}")
-async def websocket_endpoint(websocket: WebSocket, workspace_id: int):
-    await manager.connect(websocket, workspace_id)
+@app.get("/", include_in_schema=False)
+def root():
+    return {"name": "StudySphere API", "docs": "/docs"}
+
+
+@app.get("/health", tags=["Health"])
+def health():
+    """Liveness: the process is up."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["Health"])
+async def ready():
+    """Readiness: the database is reachable."""
     try:
-        while True:
-            # Keep connection alive and listen for client disconnects
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        manager.disconnect(websocket, workspace_id)
-
-@app.get("/")
-def read_root():
-    return {"message": "Welcome to StudySphere API"}
-
-# Example of a protected endpoint (requires JWT)
-@app.get("/users/me", tags=["Users"])
-def read_users_me(current_user: User = Depends(get_current_user)):
+        await run_db(lambda db: db.execute(text("SELECT 1")))
+    except Exception:
+        logger.exception("Readiness check failed")
+        return JSONResponse(status_code=503, content={"status": "unavailable", "database": "down"})
     return {
-        "id": current_user.id,
-        "username": current_user.username,
-        "email": current_user.email
+        "status": "ok",
+        "database": "up",
+        "ingestion_workers": ingestion_queue.running,
+        "ai": {"gemini": settings.gemini_enabled, "groq": settings.groq_enabled},
     }
-
-@app.get("/health")
-def health_check():
-    return {"status": "active"}

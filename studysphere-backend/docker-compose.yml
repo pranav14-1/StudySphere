@@ -1,20 +1,24 @@
-version: '3.8'
-
+# Local development stack: Postgres + pgvector, Redis (rate limits) and the API with hot reload.
 services:
   db:
-    image: pgvector/pgvector:pg15
+    image: pgvector/pgvector:pg16
     container_name: studysphere_db
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
       POSTGRES_DB: studysphere
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d studysphere"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   redis:
-    image: redis:alpine
+    image: redis:7-alpine
     container_name: studysphere_redis
     ports:
       - "6379:6379"
@@ -22,17 +26,20 @@ services:
   api:
     build: .
     container_name: studysphere_api
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@db:5432/studysphere
+      REDIS_URL: redis://redis:6379/0
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
     volumes:
       - .:/app
     ports:
       - "8000:8000"
     depends_on:
-      - db
-      - redis
-    environment:
-      - DATABASE_URL=postgresql://postgres:password@db:5432/studysphere
-      - REDIS_URL=redis://redis:6379/0
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
 
 volumes:
   postgres_data:

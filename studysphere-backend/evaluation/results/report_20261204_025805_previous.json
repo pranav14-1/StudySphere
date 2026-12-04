@@ -1,0 +1,30 @@
+{
+  "pipeline": "previous",
+  "source": "answers_old.json",
+  "judge": "openai/gpt-oss-120b",
+  "questions": 15,
+  "errors": 0,
+  "metrics": {
+    "faithfulness": {
+      "mean": 0.8913,
+      "scored": 15
+    },
+    "answer_relevancy": {
+      "mean": 0.8998,
+      "scored": 15
+    },
+    "context_precision": {
+      "mean": 0.8667,
+      "scored": 15
+    },
+    "context_recall": {
+      "mean": 0.9333,
+      "scored": 15
+    }
+  },
+  "latency_s": {
+    "median": 22.93,
+    "p95": 34.49,
+    "mean": 20.0
+  }
+}

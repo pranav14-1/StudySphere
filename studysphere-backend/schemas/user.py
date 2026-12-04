@@ -1,15 +1,41 @@
-from pydantic import BaseModel, EmailStr
-from typing import Optional
+import re
 
-class UserBase(BaseModel):
-    username: str
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
     email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
 
-class UserCreate(UserBase):
-    password: str
+    @field_validator("username")
+    @classmethod
+    def _username(cls, v: str) -> str:
+        v = v.strip()
+        if not USERNAME_RE.match(v):
+            raise ValueError("Use 3-32 letters, numbers, dots, dashes or underscores")
+        return v
 
-class UserResponse(UserBase):
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return v.lower()
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Password is too long (max 72 bytes)")
+        if v.isdigit() or v.isalpha():
+            raise ValueError("Use a mix of letters and numbers or symbols")
+        return v
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
-
-    class Config:
-        from_attributes = True
+    username: str
+    email: str
