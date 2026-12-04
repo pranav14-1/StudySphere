@@ -123,6 +123,16 @@ npm run dev                     # http://localhost:5173
 
 Or run the full backend stack with `docker compose up` (it applies migrations automatically).
 
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Every request fails with *"The database schema is out of date … Run `alembic upgrade head`"* | The database is behind the code. Run `alembic upgrade head` in `studysphere-backend` (no restart needed). `/health/ready` shows the same message. |
+| *"Can't reach the API at http://localhost:8000"* | The backend isn't running, or `VITE_API_URL` in `studysphere-frontend/.env` points somewhere else. |
+| You get signed out after a while | Your login expired. The default is 24 h; an `ACCESS_TOKEN_EXPIRE_MINUTES` in `.env` overrides it. |
+| Answers are slow (20–40 s) | Free-tier Gemini/Groq limits. The app falls back to another model, and `services.llm` warnings in the API log show when it does. |
+| Production CORS errors | Set `CORS_ORIGINS` (and `ENVIRONMENT=production`). In development any `localhost` port is allowed. |
+
 ### Tests and linting
 
 ```bash

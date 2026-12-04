@@ -8,7 +8,7 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(max_length=128)
 
     @field_validator("username")
     @classmethod
@@ -26,6 +26,8 @@ class UserCreate(BaseModel):
     @field_validator("password")
     @classmethod
     def _password(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Use at least 8 characters")
         if len(v.encode("utf-8")) > 72:
             raise ValueError("Password is too long (max 72 bytes)")
         if v.isdigit() or v.isalpha():

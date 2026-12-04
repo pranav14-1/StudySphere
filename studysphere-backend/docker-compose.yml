@@ -1,7 +1,7 @@
 # Local development stack: Postgres + pgvector, Redis (rate limits) and the API with hot reload.
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg15  # matches the existing postgres_data volume (PG15 files)
     container_name: studysphere_db
     environment:
       POSTGRES_USER: postgres

@@ -42,7 +42,9 @@ export function errorMessage(error, fallback = 'Something went wrong. Please try
   if (!error?.response) {
     return error?.code === 'ECONNABORTED'
       ? 'The server took too long to respond.'
-      : "Can't reach the server. Check your connection.";
+      : import.meta.env.DEV
+        ? `Can't reach the API at ${API_URL}. Is the backend running?`
+        : "Can't reach the server. Check your connection.";
   }
   const { status, data } = error.response;
   if (status === 429) return "You're going a bit fast. Please wait a moment and try again.";

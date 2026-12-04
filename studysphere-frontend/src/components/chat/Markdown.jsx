@@ -17,11 +17,20 @@ const dec = (s = '') => {
   }
 };
 
+/** "Page 2, Page 3" / "Pages 1-5" -> "2, 3" / "1-5" */
+const pageLabel = (page) =>
+  page
+    .replace(/\bpages?\b/gi, '')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,]+|[\s,]+$/g, '')
+    .replace(/^unknown$/i, '');
+
 /** Turns "[Source: notes.pdf, Page 3]" into a link with a `cite:` URL that renders as a chip. */
 function linkifyCitations(text) {
   return text.replace(CITATION, (_, file, page = '') => {
     const isWeb = /web search/i.test(file);
-    const label = isWeb ? 'web' : page.replace(/pages?/i, '').trim() || '•';
+    const label = isWeb ? 'web' : pageLabel(page) || '•';
     return `[${label}](cite:${enc(file.trim())}/${enc(page.trim())})`;
   });
 }
@@ -37,7 +46,7 @@ function Citation({ href }) {
   return (
     <span className={`cite ${isWeb ? 'cite--web' : ''}`} title={title} aria-label={`Source: ${title}`}>
       {isWeb ? <Globe size={10} aria-hidden /> : <FileText size={10} aria-hidden />}
-      {isWeb ? 'web' : page.replace(/pages?/i, '').trim() || file}
+      {isWeb ? 'web' : pageLabel(page) || file}
     </span>
   );
 }

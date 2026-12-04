@@ -63,6 +63,15 @@ class Settings(BaseSettings):
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
     @cached_property
+    def cors_regex(self) -> str | None:
+        """CORS_ORIGIN_REGEX, or in development any localhost port (Vite moves to 5174+ when 5173 is busy)."""
+        if self.cors_origin_regex:
+            return self.cors_origin_regex
+        if self.environment == "development":
+            return r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+        return None
+
+    @cached_property
     def gemini_chat_models(self) -> list[str]:
         fallbacks = [m.strip() for m in self.gemini_fallback_models.split(",") if m.strip()]
         return [self.gemini_chat_model, *[m for m in fallbacks if m != self.gemini_chat_model]]
