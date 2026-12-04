@@ -170,7 +170,7 @@ Answer quality is measured with [RAGAS](https://docs.ragas.io) on 15 questions a
 | Context precision | **0.86** |
 | Context recall | **0.933** |
 
-The full report, with per-question scores, is in [`evaluation/results/report_20261204_025805_previous.md`](studysphere-backend/evaluation/results/report_20261204_025805_previous.md).
+The full report, with per-question scores, is in [`evaluation/results/report.md`](studysphere-backend/evaluation/results/report.md).
 
 **Re-running it** (`pip install -r requirements-eval.txt`, pointed at a scratch database):
 

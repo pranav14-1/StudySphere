@@ -1,7 +1,7 @@
-# RAGAS report: previous
+# RAGAS report
 
 - **Date:** 2026-12-04 03:18
-- **Answers:** `answers_old.json`
+- **Answers:** `answers_previous.json`
 - **Judge:** Groq `openai/gpt-oss-120b`; embeddings `gemini-embedding-2`
 - **Questions:** 15 (agent errors: 0)
 
